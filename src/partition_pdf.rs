@@ -10,6 +10,7 @@ pub struct Export {
     galley: Arc<egui::Galley>,
     fonts: egui::FontDefinitions,
     separators: Vec<bool>,
+    repeats: Vec<partition::RepeatFrame>,
     margins: Margins,
     pixels_per_point: f32,
 }
@@ -32,6 +33,7 @@ impl Export {
             separators: (0..galley.rows.len())
                 .map(|i| score.is_separator(i))
                 .collect(),
+            repeats: score.repeat_frames(&galley),
             galley,
             margins: score.margins(),
             fonts: crate::theme::font_definitions(),
@@ -139,6 +141,15 @@ impl Export {
                     content.fill_nonzero().restore_state();
                 }
             }
+            content.set_stroke_rgb(36.0 / 255.0, 45.0 / 255.0, 58.0 / 255.0);
+            content.set_line_width(0.8);
+            for frame in self.repeats.iter().filter(|frame| frame.page == page) {
+                for [a, b] in frame.segments() {
+                    content.move_to(left + a.x, PAGE_HEIGHT - top_margin - (a.y - top));
+                    content.line_to(left + b.x, PAGE_HEIGHT - top_margin - (b.y - top));
+                }
+                content.stroke();
+            }
             let mut compressed = ZlibEncoder::new(Vec::new(), Compression::default());
             compressed
                 .write_all(&content.finish())
@@ -231,11 +242,14 @@ mod tests {
             );
             score.toggle_center(0, 0..0);
             score.insert_separator(&mut text, 0, 0..0);
+            score.toggle_repeat(0..text.len());
             let before = score.data();
             let export = Export::new(ctx, &score, &text).unwrap();
             assert!(partition::page_count(&export.galley) >= 2);
             assert!(export.galley.rows[0].rect.left() > 0.0);
             assert!(export.separators[1]);
+            assert!(export.repeats.len() > 1);
+            assert!(export.repeats[0].label);
             let bytes = export.bytes().unwrap();
             assert!(bytes.starts_with(b"%PDF-1.7"));
             assert!(bytes.ends_with(b"%%EOF"));

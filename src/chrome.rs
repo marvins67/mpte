@@ -335,6 +335,17 @@ pub fn partition_controls(
                 {
                     actions.push(Action::PartitionCenter);
                 }
+                if ui
+                    .add_enabled(
+                        partition.can_toggle_repeat(window.selection.clone()),
+                        egui::Button::new("Répétition ×2")
+                            .selected(partition.is_repeat(window.selection.clone())),
+                    )
+                    .on_hover_text("Encadrer les lignes sélectionnées ; recliquer ou placer le curseur dans le cadre pour le retirer")
+                    .clicked()
+                {
+                    actions.push(Action::PartitionRepeat);
+                }
                 if ui.button("Exporter PDF…")
                     .on_hover_text("Exporter les pages A4 en PDF, puis les imprimer depuis Aperçu sur Mac")
                     .clicked()

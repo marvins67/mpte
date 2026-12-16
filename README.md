@@ -175,6 +175,14 @@ la réaligne à gauche. Même avec une sélection sur plusieurs lignes, seule ce
 du curseur actif est concernée. Le bouton reste enfoncé sur une ligne centrée.
 Le centrage n’ajoute aucun espace au texte et une nouvelle ligne commence à gauche.
 
+**Répétition ×2** encadre les lignes sélectionnées sur toute la largeur utile,
+avec un trait fin et la mention ×2 en haut à droite. Le texte ne bouge pas et
+le fichier texte ne reçoit aucun caractère supplémentaire. Un second clic sur
+le même bloc (ou avec le curseur dans le cadre, sans sélection) retire la reprise.
+Les blocs ne se chevauchent pas : retirer le cadre existant avant de redéfinir
+une sélection qui le recoupe. Si le bloc traverse plusieurs pages, chaque page
+contient son fragment encadré ; ×2 apparaît une seule fois au début du bloc.
+
 Les lignes ne sont pas coupées automatiquement pour préserver l’alignement des
 accords et des paroles. Une ligne qui dépasse la marge droite est signalée en
 rouge et comptée dans la barre Partition : réduire sa taille ou insérer un retour
@@ -184,7 +192,7 @@ rectangulaire reste disponible dans le mode normal.
 
 **Enregistrer** conserve le fichier texte UTF-8 et crée à côté un fichier
 `nom-du-fichier.txt.mpte-partition.json` contenant les tailles, les centrages,
-les séparations et le mode choisi.
+les séparations, les répétitions, les marges, le gras, l’italique et le mode choisi.
 Garder ces deux fichiers ensemble lors d’une copie ou d’un déplacement.
 **Enregistrer sous** crée aussi le compagnon de la nouvelle copie. Une modification
 de taille ou de mise en page est signalée comme une modification à enregistrer.
@@ -197,7 +205,7 @@ externes du compagnon sont détectées avant l’enregistrement.
 courant, puis ouvre le PDF dans l’application par défaut sur Mac (habituellement
 Aperçu). Utiliser **Cmd+P** dans cette application pour l’imprimer à **100 %**.
 L’export reprend le texte courant, même non enregistré, avec les tailles, les
-centrages, les séparations, les marges et les sauts de page de l’éditeur. Il ne
+centrages, les séparations, les répétitions, les marges et les sauts de page de l’éditeur. Il ne
 modifie ni le texte ni son compagnon Partition. Les repères, numéros de page et
 contours d’édition ne sont pas imprimés. Corriger les lignes signalées comme trop
 longues avant d’exporter ; MPTE refuse de produire un PDF qui les tronquerait.

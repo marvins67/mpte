@@ -122,6 +122,8 @@ pub struct Data {
     margins: Margins,
     #[serde(default)]
     lines: Vec<LineStyle>,
+    #[serde(default)]
+    repeats: Vec<Range<usize>>,
 }
 
 impl Data {
@@ -129,6 +131,7 @@ impl Data {
         self.text.capacity()
             + self.runs.capacity() * std::mem::size_of::<Run>()
             + self.lines.capacity() * std::mem::size_of::<LineStyle>()
+            + self.repeats.capacity() * std::mem::size_of::<Range<usize>>()
     }
 }
 
@@ -139,6 +142,7 @@ struct Snapshot {
     styles: Vec<[bool; 2]>,
     margins: Margins,
     lines: Vec<LineStyle>,
+    repeats: Vec<Range<usize>>,
     selection: Range<usize>,
 }
 
@@ -150,6 +154,7 @@ pub struct Partition {
     styles: Vec<[bool; 2]>,
     margins: Margins,
     lines: Vec<LineStyle>,
+    repeats: Vec<Range<usize>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     revision: u64,
@@ -166,6 +171,7 @@ impl Partition {
             styles: vec![[false; 2]; text.chars().count()],
             margins: Margins::default(),
             lines: vec![LineStyle::default(); text.split('\n').count()],
+            repeats: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -183,6 +189,11 @@ impl Partition {
             && data.margins.valid()
             && data.text == text
             && data.lines.len() == text.split('\n').count()
+            && data
+                .repeats
+                .iter()
+                .all(|r| r.start < r.end && r.end <= data.lines.len())
+            && data.repeats.windows(2).all(|pair| pair[0].end <= pair[1].start)
             && data
                 .lines
                 .iter()
@@ -214,6 +225,7 @@ impl Partition {
                 .collect(),
             margins: data.margins,
             lines: data.lines,
+            repeats: data.repeats,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
@@ -246,6 +258,7 @@ impl Partition {
             runs,
             margins: self.margins,
             lines: self.lines.clone(),
+            repeats: self.repeats.clone(),
         }
     }
 
@@ -254,6 +267,7 @@ impl Partition {
             + self.sizes.capacity() * std::mem::size_of::<f32>()
             + self.styles.capacity() * std::mem::size_of::<[bool; 2]>()
             + self.lines.capacity() * std::mem::size_of::<LineStyle>()
+            + self.repeats.capacity() * std::mem::size_of::<Range<usize>>()
             + self
                 .undo
                 .iter()
@@ -282,6 +296,7 @@ impl Partition {
             || self.active != data.active
             || self.text != data.text
             || self.lines != data.lines
+            || self.repeats != data.repeats
             || self.margins != data.margins
         {
             return false;
@@ -353,6 +368,7 @@ impl Partition {
             styles: self.styles.clone(),
             margins: self.margins,
             lines: self.lines.clone(),
+            repeats: self.repeats.clone(),
             selection,
         }
     }
@@ -429,6 +445,7 @@ impl Partition {
             LineStyle::default()
         };
         let added = new_lines.len() - prefix - suffix;
+        remap_repeats(&mut self.repeats, prefix, old_lines.len() - suffix, added);
         self.lines.splice(
             prefix..old_lines.len() - suffix,
             (0..added).map(|i| {
@@ -455,6 +472,75 @@ impl Partition {
                 .filter(|b| *b == b'\n')
                 .count(),
         )
+    }
+
+    // Selections expand to whole logical lines, excluding a final line
+    // whose first character is immediately after the selection.
+    fn repeat_target(&self, selection: Range<usize>) -> Option<Range<usize>> {
+        let selected = self.text.get(selection.clone())?;
+        let first = self.line_at(selection.start)?;
+        if selection.is_empty() {
+            return self.repeats.iter().find(|r| r.contains(&first)).cloned();
+        }
+        let last = self.line_at(selection.end)? + usize::from(!selected.ends_with('\n'));
+        let target = first..last;
+        if self
+            .repeats
+            .iter()
+            .any(|r| *r != target && r.start < target.end && target.start < r.end)
+        {
+            return None;
+        }
+        Some(target)
+    }
+
+    pub fn can_toggle_repeat(&self, selection: Range<usize>) -> bool {
+        self.repeat_target(selection).is_some()
+    }
+
+    pub fn is_repeat(&self, selection: Range<usize>) -> bool {
+        self.repeat_target(selection)
+            .is_some_and(|target| self.repeats.contains(&target))
+    }
+
+    pub fn toggle_repeat(&mut self, selection: Range<usize>) {
+        let Some(target) = self.repeat_target(selection.clone()) else {
+            return;
+        };
+        self.checkpoint(selection);
+        if let Some(index) = self.repeats.iter().position(|r| *r == target) {
+            self.repeats.remove(index);
+        } else {
+            let index = self.repeats.partition_point(|r| r.start < target.start);
+            self.repeats.insert(index, target);
+        }
+    }
+
+    pub fn repeat_frames(&self, galley: &egui::Galley) -> Vec<RepeatFrame> {
+        let mut frames = Vec::new();
+        let stride = PAGE_HEIGHT + PAGE_GAP;
+        for block in &self.repeats {
+            let end = block.end.min(galley.rows.len());
+            let mut first = block.start;
+            while first < end {
+                let page = (galley.rows[first].rect.top() / stride).floor() as usize;
+                let last = first + galley.rows[first..end].partition_point(|row| {
+                    (row.rect.top() / stride).floor() as usize == page
+                });
+                let top = galley.rows[first].rect.top();
+                let bottom = galley.rows[last - 1].rect.bottom();
+                frames.push(RepeatFrame {
+                    page,
+                    rect: Rect::from_min_max(
+                        pos2(0.0, top),
+                        pos2(self.margins.width(), bottom),
+                    ),
+                    label: first == block.start,
+                });
+                first = last;
+            }
+        }
+        frames
     }
 
     pub fn is_centered(&self, caret: usize) -> bool {
@@ -626,6 +712,7 @@ impl Partition {
         self.styles = next.styles;
         self.margins = next.margins;
         self.lines = next.lines;
+        self.repeats = next.repeats;
         text.clone_from(&self.text);
         self.invalidate();
         Some(next.selection)
@@ -695,6 +782,96 @@ fn snapshot_bytes(snapshot: &Snapshot) -> usize {
         + snapshot.sizes.capacity() * std::mem::size_of::<f32>()
         + snapshot.styles.capacity() * std::mem::size_of::<[bool; 2]>()
         + snapshot.lines.capacity() * std::mem::size_of::<LineStyle>()
+        + snapshot.repeats.capacity() * std::mem::size_of::<Range<usize>>()
+}
+
+// Track line blocks across the same changed interval used by line formatting.
+// Insertions strictly inside a block extend it; at its boundaries they stay outside.
+fn remap_repeats(repeats: &mut Vec<Range<usize>>, start: usize, old_end: usize, added: usize) {
+    let removed = old_end - start;
+    if added == removed {
+        return;
+    }
+    let new_end = start + added;
+    let mut previous_end = 0;
+    repeats.retain_mut(|r| {
+        if removed == 0 {
+            if r.start >= start {
+                r.start += added;
+                r.end += added;
+            } else if r.end > start {
+                r.end += added;
+            }
+        } else {
+            let map = |i: usize| {
+                if i <= start {
+                    i
+                } else if i >= old_end {
+                    new_end + (i - old_end)
+                } else {
+                    start + (i - start).min(added)
+                }
+            };
+            r.start = map(r.start);
+            r.end = map(r.end);
+        }
+        r.start = r.start.max(previous_end);
+        if r.is_empty() {
+            return false;
+        }
+        previous_end = r.end;
+        true
+    });
+}
+
+/// Shared vector geometry for the editor and the PDF; no source characters or
+/// extra rows are inserted. A continuation page has its own closed frame.
+#[derive(Clone, Debug)]
+pub struct RepeatFrame {
+    pub page: usize,
+    pub rect: Rect,
+    pub label: bool,
+}
+
+impl RepeatFrame {
+    pub fn segments(&self) -> Vec<[egui::Pos2; 2]> {
+        let r = self.rect;
+        let mut lines = vec![
+            [r.left_top(), r.left_bottom()],
+            [r.left_bottom(), r.right_bottom()],
+            [r.right_bottom(), r.right_top()],
+        ];
+        if !self.label {
+            lines.push([r.left_top(), r.right_top()]);
+            return lines;
+        }
+        // Break the upper rule around a small, vector-drawn multiplication
+        // sign and numeral. Both renderers use exactly these same coordinates.
+        let x = r.right() - 26.0;
+        let y = r.top();
+        lines.push([r.left_top(), pos2(x - 3.0, y)]);
+        lines.push([pos2(x + 19.0, y), r.right_top()]);
+        lines.push([pos2(x, y - 3.0), pos2(x + 6.0, y + 3.0)]);
+        lines.push([pos2(x + 6.0, y - 3.0), pos2(x, y + 3.0)]);
+        let two = [
+            (9.0, -2.0),
+            (9.7, -4.0),
+            (11.4, -5.0),
+            (13.7, -5.0),
+            (15.4, -4.0),
+            (16.0, -2.2),
+            (15.2, -0.5),
+            (9.0, 5.0),
+            (16.0, 5.0),
+        ];
+        lines.extend(two.windows(2).map(|p| {
+            [
+                pos2(x + p[0].0, y + p[0].1),
+                pos2(x + p[1].0, y + p[1].1),
+            ]
+        }));
+        lines
+    }
 }
 
 /// Shift whole rows onto successive pages without inserting source characters.
@@ -829,6 +1006,12 @@ pub fn show(
                 .desired_rows(1)
                 .layouter(&mut layouter)
                 .show(&mut child);
+            if output.response.changed() {
+                doc.partition
+                    .as_mut()
+                    .unwrap()
+                    .sync(&doc.text, previous_selection.clone());
+            }
             let pages = page_count(&output.galley);
             let mut shapes = Vec::new();
             let clip = ui.clip_rect();
@@ -875,6 +1058,18 @@ pub fn show(
                 );
             }
             ui.painter().set(background, Shape::Vec(shapes));
+            for frame in doc.partition.as_ref().unwrap().repeat_frames(&output.galley) {
+                let offset = output.galley_pos.to_vec2();
+                if !frame.rect.translate(offset).expand(6.0).intersects(clip) {
+                    continue;
+                }
+                for [a, b] in frame.segments() {
+                    ui.painter().line_segment(
+                        [a + offset, b + offset],
+                        Stroke::new(0.8, crate::theme::TEXT),
+                    );
+                }
+            }
             let rows = &output.galley.rows;
             let first =
                 rows.partition_point(|row| output.galley_pos.y + row.rect.bottom() < clip.top());
@@ -927,18 +1122,75 @@ pub fn show(
             }
             doc.partition_pages = pages;
             doc.partition_overflow = overflow.get();
-            if output.response.changed() {
-                doc.partition
-                    .as_mut()
-                    .unwrap()
-                    .sync(&doc.text, previous_selection.clone());
-            }
         });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeat_selection_edit_undo_and_legacy_data() {
+        let mut text = "Intro\nété\nAm\nFin".to_string();
+        let mut score = Partition::new(&text);
+        score.toggle_repeat(6..15);
+        assert_eq!(score.repeats, vec![1..3]);
+        assert!(score.is_repeat(7..7));
+        assert!(!score.can_toggle_repeat(0..15));
+        let saved = score.data();
+        assert_eq!(
+            Partition::from_data(saved.clone(), &text).unwrap().data(),
+            saved
+        );
+        let mut old = serde_json::to_value(&saved).unwrap();
+        old.as_object_mut().unwrap().remove("repeats");
+        assert!(
+            Partition::from_data(serde_json::from_value(old).unwrap(), &text)
+                .unwrap()
+                .repeats
+                .is_empty()
+        );
+        score.sync("Titre\nIntro\nété\nAm\nFin", 0..0);
+        assert_eq!(score.repeats, vec![2..4]);
+        score.sync("Titre\nIntro\nété\nC\nAm\nFin", 0..0);
+        assert_eq!(score.repeats, vec![2..5]);
+        score.undo(&mut text, 0..0, false).unwrap();
+        assert_eq!(score.repeats, vec![2..4]);
+        score.undo(&mut text, 0..0, false).unwrap();
+        assert_eq!(score.data(), saved);
+        score.toggle_repeat(7..7);
+        assert!(score.repeats.is_empty());
+        score.undo(&mut text, 7..7, false).unwrap();
+        assert_eq!(score.data(), saved);
+    }
+
+    #[test]
+    fn repeat_frames_split_at_pages_without_moving_text() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let text = "Am\n".repeat(150);
+            let mut score = Partition::new(&text);
+            let before = paginate(ctx.fonts(|f| f.layout_job(score.layout(&text))), &score);
+            score.toggle_repeat(0..text.len());
+            let after = paginate(ctx.fonts(|f| f.layout_job(score.layout(&text))), &score);
+            assert_eq!(before.rect, after.rect);
+            assert_eq!(before.job.text, after.job.text);
+            let frames = score.repeat_frames(&after);
+            assert!(frames.len() > 1);
+            assert!(frames[0].label);
+            assert!(frames[1..].iter().all(|f| !f.label));
+            for (page, frame) in frames.iter().enumerate() {
+                assert_eq!(frame.page, page);
+                assert_eq!(frame.rect.width(), score.margins().width());
+                assert!(
+                    frame.rect.bottom()
+                        <= page as f32 * (PAGE_HEIGHT + PAGE_GAP) + score.margins().height() + 0.01
+                );
+                assert!(!frame.segments().is_empty());
+            }
+        });
+    }
 
     #[test]
     fn styles_margins_and_indentation_roundtrip() {

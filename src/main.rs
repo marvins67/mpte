@@ -64,6 +64,7 @@ enum Action {
     PartitionMargins(partition::Margins),
     PartitionSeparator,
     PartitionCenter,
+    PartitionRepeat,
     PartitionPdf,
 }
 enum TaskResult {
@@ -728,6 +729,16 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                     let doc = state.docs.get_mut(&id).unwrap();
                     if let Some(partition) = doc.partition.as_mut().filter(|p| p.active) {
                         partition.set_margins(margins, window.selection.clone());
+                    }
+                }
+            }
+            Action::PartitionRepeat => {
+                if let Some(id) = active {
+                    let doc = state.docs.get_mut(&id).unwrap();
+                    if let Some(partition) = doc.partition.as_mut().filter(|p| p.active) {
+                        partition.sync(&doc.text, window.selection.clone());
+                        partition.toggle_repeat(window.selection.clone());
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
                     }
                 }
             }
