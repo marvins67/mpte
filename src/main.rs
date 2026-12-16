@@ -60,6 +60,8 @@ enum Action {
     QuickFind,
     Partition,
     PartitionSize(f32, bool),
+    PartitionStyle(bool),
+    PartitionMargins(partition::Margins),
     PartitionSeparator,
     PartitionCenter,
     PartitionPdf,
@@ -535,6 +537,27 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
     if let Some(id) = active.filter(|_| partition_active) {
         let editor_id = egui::Id::new(("text", id));
         if ctx.memory(|m| m.has_focus(editor_id)) {
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::COMMAND, Key::B) {
+                    actions.push(Action::PartitionStyle(false));
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::I) {
+                    actions.push(Action::PartitionStyle(true));
+                }
+            });
+            if !window.selection.is_empty()
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+            {
+                let doc = state.docs.get_mut(&id).unwrap();
+                if let Some(range) = doc.partition.as_mut().unwrap().indent(
+                    &mut doc.text,
+                    window.selection.clone(),
+                ) {
+                    window.selection = range.clone();
+                    window.jump = Some((id, range));
+                    doc.revision += 1;
+                }
+            }
             let undo = ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
                     || i.consume_key(Modifiers::COMMAND, Key::Y)
@@ -685,6 +708,24 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                         partition.sync(&doc.text, window.selection.clone());
                         partition.resize(window.selection.clone(), delta, reset);
                         ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
+                    }
+                }
+            }
+            Action::PartitionStyle(italic) => {
+                if let Some(id) = active {
+                    let doc = state.docs.get_mut(&id).unwrap();
+                    if let Some(partition) = doc.partition.as_mut().filter(|p| p.active) {
+                        partition.sync(&doc.text, window.selection.clone());
+                        partition.toggle_style(window.selection.clone(), italic);
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
+                    }
+                }
+            }
+            Action::PartitionMargins(margins) => {
+                if let Some(id) = active {
+                    let doc = state.docs.get_mut(&id).unwrap();
+                    if let Some(partition) = doc.partition.as_mut().filter(|p| p.active) {
+                        partition.set_margins(margins, window.selection.clone());
                     }
                 }
             }

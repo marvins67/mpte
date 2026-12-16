@@ -1,5 +1,5 @@
 //! Vector PDF export using the editor's glyph positions and A4 pagination.
-use crate::partition::{self, CONTENT_WIDTH, MARGIN, PAGE_GAP, PAGE_HEIGHT, PAGE_WIDTH};
+use crate::partition::{self, Margins, PAGE_GAP, PAGE_HEIGHT, PAGE_WIDTH};
 use eframe::egui;
 use flate2::{Compression, write::ZlibEncoder};
 use pdf_writer::{Content, Filter, Pdf, Rect, Ref};
@@ -10,6 +10,7 @@ pub struct Export {
     galley: Arc<egui::Galley>,
     fonts: egui::FontDefinitions,
     separators: Vec<bool>,
+    margins: Margins,
     pixels_per_point: f32,
 }
 
@@ -23,7 +24,7 @@ impl Export {
         if galley
             .rows
             .iter()
-            .any(|row| row.rect.width() > CONTENT_WIDTH)
+            .any(|row| row.rect.width() > score.margins().width())
         {
             return Err("Export PDF : certaines lignes dépassent la largeur A4. Réduisez leur taille ou ajoutez un retour à la ligne avant d’exporter.".into());
         }
@@ -32,6 +33,7 @@ impl Export {
                 .map(|i| score.is_separator(i))
                 .collect(),
             galley,
+            margins: score.margins(),
             fonts: crate::theme::font_definitions(),
             pixels_per_point: ctx.pixels_per_point(),
         })
@@ -44,15 +46,22 @@ impl Export {
         pdf.pages(Ref::new(2))
             .kids((0..count).map(|i| Ref::new(3 + i as i32 * 2)))
             .count(count as i32);
-        let fonts: Vec<_> = self.fonts.families[&partition::font_family()]
-            .iter()
-            .map(|name| {
-                let data = &self.fonts.font_data[name];
-                Face::parse(&data.font, data.index)
-                    .map(|face| (face, data.tweak.scale))
-                    .map_err(|e| format!("Export PDF : police illisible : {e:?}"))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut fonts = Vec::new();
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let family = partition::styled_family(bold, italic);
+            let faces = self.fonts.families[&family]
+                .iter()
+                .map(|name| {
+                    let data = &self.fonts.font_data[name];
+                    Face::parse(&data.font, data.index)
+                        .map(|face| (face, data.tweak.scale))
+                        .map_err(|e| format!("Export PDF : police illisible : {e:?}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            fonts.push((family, faces));
+        }
+        let left = Margins::points(self.margins.left);
+        let top_margin = Margins::points(self.margins.top);
         let mut rows = self.galley.rows.iter().enumerate().peekable();
         for page in 0..count {
             let page_id = Ref::new(3 + page as i32 * 2);
@@ -72,9 +81,9 @@ impl Export {
                 rows.next();
                 if self.separators[index] {
                     content.rect(
-                        MARGIN,
-                        PAGE_HEIGHT - MARGIN - (row.rect.center().y - top) - 0.5,
-                        CONTENT_WIDTH,
+                        left,
+                        PAGE_HEIGHT - top_margin - (row.rect.center().y - top) - 0.5,
+                        self.margins.width(),
                         1.0,
                     );
                     content.fill_nonzero();
@@ -84,8 +93,12 @@ impl Export {
                     if glyph.uv_rect.is_nothing() {
                         continue;
                     }
+                    let font_id = &self.galley.job.sections[glyph.section_index as usize]
+                        .format.font_id;
+                    let faces = &fonts.iter().find(|(family, _)| *family == font_id.family)
+                        .ok_or("Export PDF : famille de police inconnue.")?.1;
                     let find = |ch| {
-                        fonts.iter().find_map(|(face, tweak)| {
+                        faces.iter().find_map(|(face, tweak)| {
                             face.glyph_index(ch).map(|id| (face, tweak, id))
                         })
                     };
@@ -107,12 +120,12 @@ impl Export {
                         / height;
                     let scale = pixel_scale / self.pixels_per_point;
                     // Match the atlas's rounded ink bounds, including fallback font offsets.
-                    let x = MARGIN + glyph.pos.x + glyph.uv_rect.offset.x
+                    let x = left + glyph.pos.x + glyph.uv_rect.offset.x
                         - (f32::from(bounds.x_min) * pixel_scale).floor() / self.pixels_per_point;
                     let baseline = glyph.pos.y
                         + glyph.uv_rect.offset.y
                         + (f32::from(bounds.y_max) * pixel_scale).ceil() / self.pixels_per_point;
-                    let y = PAGE_HEIGHT - MARGIN - (baseline - top);
+                    let y = PAGE_HEIGHT - top_margin - (baseline - top);
                     content
                         .save_state()
                         .transform([scale, 0.0, 0.0, scale, x, y]);

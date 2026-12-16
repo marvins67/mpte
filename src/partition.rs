@@ -13,10 +13,61 @@ pub const MAX_SIZE: f32 = 72.0;
 // Typographic points: A4 is exactly 210 × 297 mm, with 15 mm margins.
 pub const PAGE_WIDTH: f32 = 210.0 * 72.0 / 25.4;
 pub const PAGE_HEIGHT: f32 = 297.0 * 72.0 / 25.4;
+#[cfg(test)]
 pub const MARGIN: f32 = 15.0 * 72.0 / 25.4;
 pub const PAGE_GAP: f32 = 28.0;
+#[cfg(test)]
 pub const CONTENT_WIDTH: f32 = PAGE_WIDTH - 2.0 * MARGIN;
+#[cfg(test)]
 const CONTENT_HEIGHT: f32 = PAGE_HEIGHT - 2.0 * MARGIN;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Margins {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Default for Margins {
+    fn default() -> Self {
+        Self {
+            top: 15.0,
+            right: 15.0,
+            bottom: 15.0,
+            left: 15.0,
+        }
+    }
+}
+
+impl Margins {
+    fn valid(self) -> bool {
+        [self.top, self.right, self.bottom, self.left]
+            .iter()
+            .all(|v| (0.0..=70.0).contains(v))
+    }
+
+    pub fn points(mm: f32) -> f32 {
+        mm * 72.0 / 25.4
+    }
+
+    pub fn width(self) -> f32 {
+        PAGE_WIDTH - Self::points(self.left + self.right)
+    }
+
+    pub fn height(self) -> f32 {
+        PAGE_HEIGHT - Self::points(self.top + self.bottom)
+    }
+}
+
+pub fn styled_family(bold: bool, italic: bool) -> egui::FontFamily {
+    match (bold, italic) {
+        (false, false) => font_family(),
+        (true, false) => egui::FontFamily::Name("Roboto Mono Bold".into()),
+        (false, true) => egui::FontFamily::Name("Roboto Mono Italic".into()),
+        (true, true) => egui::FontFamily::Name("Roboto Mono Bold Italic".into()),
+    }
+}
 
 pub fn font_family() -> egui::FontFamily {
     egui::FontFamily::Name("Roboto Mono".into())
@@ -53,6 +104,10 @@ struct LineStyle {
 pub struct Run {
     chars: usize,
     size: f32,
+    #[serde(default)]
+    bold: bool,
+    #[serde(default)]
+    italic: bool,
 }
 
 /// The text fingerprint is deliberately the full source: stale metadata is never
@@ -63,6 +118,8 @@ pub struct Data {
     text: String,
     active: bool,
     runs: Vec<Run>,
+    #[serde(default)]
+    margins: Margins,
     #[serde(default)]
     lines: Vec<LineStyle>,
 }
@@ -79,6 +136,8 @@ impl Data {
 struct Snapshot {
     text: String,
     sizes: Vec<f32>,
+    styles: Vec<[bool; 2]>,
+    margins: Margins,
     lines: Vec<LineStyle>,
     selection: Range<usize>,
 }
@@ -88,6 +147,8 @@ pub struct Partition {
     pub active: bool,
     text: String,
     sizes: Vec<f32>,
+    styles: Vec<[bool; 2]>,
+    margins: Margins,
     lines: Vec<LineStyle>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -102,6 +163,8 @@ impl Partition {
             active: true,
             text: text.into(),
             sizes: vec![DEFAULT_SIZE; text.chars().count()],
+            styles: vec![[false; 2]; text.chars().count()],
+            margins: Margins::default(),
             lines: vec![LineStyle::default(); text.split('\n').count()],
             undo: Vec::new(),
             redo: Vec::new(),
@@ -117,6 +180,7 @@ impl Partition {
             data.lines = vec![LineStyle::default(); text.split('\n').count()];
         }
         let valid = data.version == 1
+            && data.margins.valid()
             && data.text == text
             && data.lines.len() == text.split('\n').count()
             && data
@@ -143,6 +207,12 @@ impl Partition {
                 .iter()
                 .flat_map(|r| std::iter::repeat_n(r.size, r.chars))
                 .collect(),
+            styles: data
+                .runs
+                .iter()
+                .flat_map(|r| std::iter::repeat_n([r.bold, r.italic], r.chars))
+                .collect(),
+            margins: data.margins,
             lines: data.lines,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -154,11 +224,19 @@ impl Partition {
 
     pub fn data(&self) -> Data {
         let mut runs: Vec<Run> = Vec::new();
-        for &size in &self.sizes {
-            if let Some(last) = runs.last_mut().filter(|r| r.size == size) {
+        for (&size, &[bold, italic]) in self.sizes.iter().zip(&self.styles) {
+            if let Some(last) = runs
+                .last_mut()
+                .filter(|r| r.size == size && r.bold == bold && r.italic == italic)
+            {
                 last.chars += 1;
             } else {
-                runs.push(Run { chars: 1, size });
+                runs.push(Run {
+                    chars: 1,
+                    size,
+                    bold,
+                    italic,
+                });
             }
         }
         Data {
@@ -166,6 +244,7 @@ impl Partition {
             text: self.text.clone(),
             active: self.active,
             runs,
+            margins: self.margins,
             lines: self.lines.clone(),
         }
     }
@@ -173,6 +252,7 @@ impl Partition {
     pub fn retained_bytes(&self) -> usize {
         self.text.capacity()
             + self.sizes.capacity() * std::mem::size_of::<f32>()
+            + self.styles.capacity() * std::mem::size_of::<[bool; 2]>()
             + self.lines.capacity() * std::mem::size_of::<LineStyle>()
             + self
                 .undo
@@ -202,6 +282,7 @@ impl Partition {
             || self.active != data.active
             || self.text != data.text
             || self.lines != data.lines
+            || self.margins != data.margins
         {
             return false;
         }
@@ -215,6 +296,11 @@ impl Partition {
                 .get(offset..end)
                 .is_some_and(|sizes| sizes.iter().all(|size| *size == run.size))
             {
+                return false;
+            }
+            if !self.styles.get(offset..end).is_some_and(|styles| {
+                styles.iter().all(|style| *style == [run.bold, run.italic])
+            }) {
                 return false;
             }
             offset = end;
@@ -247,7 +333,7 @@ impl Partition {
         let overflow = galley
             .rows
             .iter()
-            .filter(|row| row.rect.width() > CONTENT_WIDTH)
+            .filter(|row| row.rect.width() > self.margins.width())
             .count();
         *self.geometry_cache.borrow_mut() = Some(GeometryCache {
             job,
@@ -262,6 +348,8 @@ impl Partition {
         Snapshot {
             text: self.text.clone(),
             sizes: self.sizes.clone(),
+            styles: self.styles.clone(),
+            margins: self.margins,
             lines: self.lines.clone(),
             selection,
         }
@@ -303,6 +391,16 @@ impl Partition {
             .or_else(|| prefix.checked_sub(1).and_then(|i| self.sizes.get(i)))
             .copied()
             .unwrap_or(DEFAULT_SIZE);
+        let style = self
+            .styles
+            .get(prefix)
+            .or_else(|| prefix.checked_sub(1).and_then(|i| self.styles.get(i)))
+            .copied()
+            .unwrap_or_default();
+        self.styles.splice(
+            prefix..old_len - suffix,
+            std::iter::repeat_n(style, new_len - prefix - suffix),
+        );
         self.sizes.splice(
             prefix..old_len - suffix,
             std::iter::repeat_n(size, new_len - prefix - suffix),
@@ -433,6 +531,58 @@ impl Partition {
         true
     }
 
+    pub fn margins(&self) -> Margins {
+        self.margins
+    }
+
+    pub fn set_margins(&mut self, margins: Margins, selection: Range<usize>) {
+        if margins.valid() && margins != self.margins {
+            self.checkpoint(selection);
+            self.margins = margins;
+        }
+    }
+
+    pub fn has_style(&self, range: Range<usize>, italic: bool) -> bool {
+        self.char_range(range).is_some_and(|chars| {
+            self.styles[chars].iter().all(|style| style[usize::from(italic)])
+        })
+    }
+
+    pub fn toggle_style(&mut self, range: Range<usize>, italic: bool) {
+        let Some(chars) = self.char_range(range.clone()) else {
+            return;
+        };
+        let value = !self.has_style(range.clone(), italic);
+        self.checkpoint(range);
+        for style in &mut self.styles[chars] {
+            style[usize::from(italic)] = value;
+        }
+    }
+
+    pub fn indent(&mut self, text: &mut String, selection: Range<usize>) -> Option<Range<usize>> {
+        let offsets = crate::editor::indent_offsets(text, selection.clone())?;
+        let offsets: Vec<_> = offsets
+            .into_iter()
+            .filter(|&offset| self.line_at(offset).is_some_and(|line| !self.is_separator(line)))
+            .collect();
+        if offsets.is_empty() {
+            return None;
+        }
+        self.checkpoint(selection.clone());
+        for &offset in offsets.iter().rev() {
+            let index = text[..offset].chars().count();
+            let size = self.sizes.get(index).copied().unwrap_or(DEFAULT_SIZE);
+            let style = self.styles.get(index).copied().unwrap_or_default();
+            self.sizes.insert(index, size);
+            self.styles.insert(index, style);
+            text.insert(offset, '\t');
+        }
+        self.text.clone_from(text);
+        let start = selection.start + offsets.iter().filter(|&&i| i <= selection.start).count();
+        let end = selection.end + offsets.iter().filter(|&&i| i < selection.end).count();
+        Some(start..end)
+    }
+
     pub fn selection_size(&self, range: Range<usize>) -> String {
         let Some(chars) = self.char_range(range) else {
             return "Sélectionnez du texte".into();
@@ -466,6 +616,8 @@ impl Partition {
         }
         self.text = next.text;
         self.sizes = next.sizes;
+        self.styles = next.styles;
+        self.margins = next.margins;
         self.lines = next.lines;
         text.clone_from(&self.text);
         self.invalidate();
@@ -482,7 +634,9 @@ impl Partition {
         let mut current = None;
         for (index, (byte, ch)) in text.char_indices().enumerate() {
             let size = self.sizes.get(index).copied().unwrap_or(DEFAULT_SIZE);
-            if current != Some(size) {
+            let [bold, italic] = self.styles.get(index).copied().unwrap_or_default();
+            let style = (size, bold, italic);
+            if current != Some(style) {
                 if let Some(last) = job.sections.last_mut() {
                     last.byte_range.end = byte;
                 }
@@ -490,12 +644,12 @@ impl Partition {
                     leading_space: 0.0,
                     byte_range: byte..byte,
                     format: egui::TextFormat {
-                        font_id: FontId::new(size, font_family()),
+                        font_id: FontId::new(size, styled_family(bold, italic)),
                         color: Color32::from_rgb(36, 45, 58),
                         ..Default::default()
                     },
                 });
-                current = Some(size);
+                current = Some(style);
             }
             end = byte + ch.len_utf8();
         }
@@ -532,12 +686,15 @@ fn trim_history(history: &mut Vec<Snapshot>) {
 fn snapshot_bytes(snapshot: &Snapshot) -> usize {
     snapshot.text.capacity()
         + snapshot.sizes.capacity() * std::mem::size_of::<f32>()
+        + snapshot.styles.capacity() * std::mem::size_of::<[bool; 2]>()
         + snapshot.lines.capacity() * std::mem::size_of::<LineStyle>()
 }
 
 /// Shift whole rows onto successive pages without inserting source characters.
 /// TextEdit uses this same geometry for hit testing, selection, caret and IME.
 pub fn paginate(galley: Arc<egui::Galley>, partition: &Partition) -> Arc<egui::Galley> {
+    let content_width = partition.margins.width();
+    let content_height = partition.margins.height();
     let mut result = (*galley).clone();
     let mut page = 0;
     let mut used = 0.0;
@@ -545,7 +702,7 @@ pub fn paginate(galley: Arc<egui::Galley>, partition: &Partition) -> Arc<egui::G
     result.rect.max.x = 0.0;
     for (index, row) in result.rows.iter_mut().enumerate() {
         let height = row.height();
-        if used > 0.0 && used + height > CONTENT_HEIGHT {
+        if used > 0.0 && used + height > content_height {
             page += 1;
             used = 0.0;
         }
@@ -553,18 +710,18 @@ pub fn paginate(galley: Arc<egui::Galley>, partition: &Partition) -> Arc<egui::G
         let style = partition.lines.get(index);
         let separator = style.is_some_and(|s| s.separator) && row.text() == SEPARATOR;
         if separator {
-            row.rect.max.x = row.rect.min.x + CONTENT_WIDTH;
-            row.glyphs[0].advance_width = CONTENT_WIDTH;
+            row.rect.max.x = row.rect.min.x + content_width;
+            row.glyphs[0].advance_width = content_width;
             row.visuals = Default::default();
             let rect = Rect::from_min_size(
                 pos2(0.0, row.rect.center().y - 0.5),
-                vec2(CONTENT_WIDTH, 1.0),
+                vec2(content_width, 1.0),
             );
             row.visuals.mesh.add_colored_rect(rect, crate::theme::TEXT);
             row.visuals.mesh_bounds = rect;
         }
         let x = if style.is_some_and(|s| s.centered) && !separator {
-            ((CONTENT_WIDTH - row.rect.width()) / 2.0).max(0.0)
+            ((content_width - row.rect.width()) / 2.0).max(0.0)
         } else {
             0.0
         };
@@ -610,6 +767,8 @@ pub fn show(
 ) {
     let editor_id = egui::Id::new(("text", id));
     let previous_selection = selection.clone();
+    let margins = doc.partition.as_ref().unwrap().margins();
+    let content_width = margins.width();
     let requested = jump
         .take()
         .filter(|(did, r)| *did == id && doc.text.get(r.clone()).is_some());
@@ -631,7 +790,7 @@ pub fn show(
             let start = ui.next_widget_position() + vec2(20.0, 20.0);
             let left = start.x + ((ui.available_width() - PAGE_WIDTH - 40.0) / 2.0).max(0.0);
             let page_origin = pos2(left, start.y);
-            let text_origin = page_origin + vec2(MARGIN, MARGIN);
+            let text_origin = page_origin + vec2(Margins::points(margins.left), Margins::points(margins.top));
             let background = ui.painter().add(Shape::Noop);
             let overflow = Cell::new(0);
             let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
@@ -648,7 +807,7 @@ pub fn show(
                 egui::UiBuilder::new()
                     .max_rect(Rect::from_min_size(
                         text_origin,
-                        vec2(CONTENT_WIDTH, ui.available_height()),
+                        vec2(content_width, ui.available_height()),
                     ))
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
@@ -658,7 +817,7 @@ pub fn show(
                 .code_editor()
                 .frame(false)
                 .margin(egui::Margin::ZERO)
-                .desired_width(CONTENT_WIDTH)
+                .desired_width(content_width)
                 .desired_rows(1)
                 .layouter(&mut layouter)
                 .show(&mut child);
@@ -686,7 +845,10 @@ pub fn show(
                     egui::StrokeKind::Inside,
                 ));
                 shapes.push(Shape::rect_stroke(
-                    rect.shrink(MARGIN),
+                    Rect::from_min_max(
+                        rect.min + vec2(Margins::points(margins.left), Margins::points(margins.top)),
+                        rect.max - vec2(Margins::points(margins.right), Margins::points(margins.bottom)),
+                    ),
                     0.0,
                     Stroke::new(1.0, crate::theme::BORDER),
                     egui::StrokeKind::Inside,
@@ -707,10 +869,10 @@ pub fn show(
                 .iter()
                 .take_while(|row| output.galley_pos.y + row.rect.top() <= clip.bottom())
             {
-                if row.rect.width() > CONTENT_WIDTH {
+                if row.rect.width() > content_width {
                     let y = output.galley_pos.y + row.rect.center().y;
                     if y >= clip.top() && y <= clip.bottom() {
-                        let x = text_origin.x + CONTENT_WIDTH;
+                        let x = text_origin.x + content_width;
                         ui.painter().line_segment(
                             [
                                 pos2(x, y - row.height() / 2.0),
@@ -764,6 +926,26 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styles_margins_and_indentation_roundtrip() {
+        let mut text = "été\nAm".to_string();
+        let mut score = Partition::new(&text);
+        score.toggle_style(0..5, false);
+        score.toggle_style(0..5, true);
+        score.set_margins(Margins { left: 25.0, ..Default::default() }, 0..5);
+        let before = score.data();
+        let end = text.len();
+        let selected = score.indent(&mut text, 0..end).unwrap();
+        assert_eq!(text, "\tété\n\tAm");
+        assert!(score.has_style(1..6, false));
+        assert!(score.has_style(1..6, true));
+        let restored = Partition::from_data(score.data(), &text).unwrap();
+        assert_eq!(restored.data(), score.data());
+        score.undo(&mut text, selected, false).unwrap();
+        assert_eq!(score.data(), before);
+        assert_eq!(text, "été\nAm");
+    }
 
     #[test]
     fn layout_and_pagination_are_reused_until_typography_text_or_scale_changes() {

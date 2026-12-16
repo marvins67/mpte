@@ -67,6 +67,8 @@ Sous Linux, Ctrl remplace Cmd.
 | Cmd+0 | Rétablir la police de l’éditeur à 14 points |
 | Cmd+Q | Quitter MPTE |
 
+Tab indente les lignes touchées par une sélection, sans supprimer le texte. En mode Partition, Cmd+B et Cmd+I (Ctrl sous Linux) basculent le gras et l’italique sur la sélection, comme les boutons G et I. Les styles et les marges sont conservés dans le fichier compagnon et à l’export PDF.
+
 Couper, copier, coller, sélectionner, annuler et rétablir utilisent les
 raccourcis habituels du composant de texte.
 
@@ -81,7 +83,7 @@ puis restaurée au lancement suivant. Sur macOS, elle est stockée dans
 Une ancienne préférence `zoom_factor` est convertie en taille de police.
 
 Seule la taille globale de police est mémorisée dans les préférences de l’application.
-Les tailles du mode Partition sont enregistrées avec chaque document (voir ci-dessous).
+Les tailles, les styles gras/italique et les marges du mode Partition sont enregistrés avec chaque document (voir ci-dessous).
 Chaque lancement sans fichier passé en
 argument commence par un document **Sans titre**. Les documents ouverts lors de
 la fermeture ne sont pas rouverts automatiquement.
@@ -150,7 +152,7 @@ Le bouton **Partition** active ou désactive ce mode pour l’onglet courant, y
 compris dans une fenêtre détachée. La police **Roboto Mono** est embarquée et
 fonctionne hors ligne, sans installation sur le Mac. La coloration syntaxique et
 le repliement cèdent la place à des feuilles **A4 portrait (210 × 297 mm)**,
-avec des marges de **15 mm**, un contour de zone utile et des pages numérotées
+avec des marges de **15 mm** par défaut (réglables séparément de 0 à 70 mm via **Marges…**), un contour de zone utile et des pages numérotées
 séparées par un espace. La pagination suit la hauteur réelle des lignes, même
 lorsque plusieurs tailles coexistent.
 

@@ -78,6 +78,22 @@ pub(crate) struct GeometryCache {
     galley: Arc<egui::Galley>,
 }
 
+/// Indent every logical line touched by a nonempty selection, excluding
+/// the next line when the selection ends exactly at its start.
+pub fn indent_offsets(text: &str, selection: Range<usize>) -> Option<Vec<usize>> {
+    if selection.is_empty() {
+        return None;
+    }
+    let selected = text.get(selection.clone())?;
+    let start = text.get(..selection.start)?.rfind('\n').map_or(0, |i| i + 1);
+    let mut offsets = vec![start];
+    offsets.extend(selected.match_indices('\n').filter_map(|(i, _)| {
+        let offset = selection.start + i + 1;
+        (offset < selection.end).then_some(offset)
+    }));
+    Some(offsets)
+}
+
 pub fn show(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -325,7 +341,35 @@ pub fn show(
                 };
                 let column_focused =
                     doc.column.rectangle.is_some() && ctx.memory(|m| m.has_focus(editor_id));
-                let output = egui::TextEdit::multiline(&mut doc.text)
+                // Let TextEdit perform the replacement as a single paste so its
+                // native undo history is retained, then restore the selection.
+                let mut indented = None;
+                if doc.column.rectangle.is_none()
+                    && ctx.memory(|m| m.has_focus(editor_id))
+                    && !selection.is_empty()
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                {
+                    if let Some(offsets) = indent_offsets(&doc.text, selection.clone()) {
+                        let start = offsets[0];
+                        let end = selection.end;
+                        let mut replacement = doc.text[start..end].to_owned();
+                        for &offset in offsets.iter().rev() {
+                            replacement.insert(offset - start, '\t');
+                        }
+                        let mut state = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(doc.text[..start].chars().count()),
+                            egui::text::CCursor::new(doc.text[..end].chars().count()),
+                        )));
+                        state.store(ctx, editor_id);
+                        indented = Some(
+                            selection.start + offsets.iter().filter(|&&i| i <= selection.start).count()
+                                ..end + offsets.len(),
+                        );
+                        ctx.input_mut(|i| i.events.push(egui::Event::Paste(replacement)));
+                    }
+                }
+                let mut output = egui::TextEdit::multiline(&mut doc.text)
                     .id(editor_id)
                     .interactive(doc.column.rectangle.is_none())
                     .font(font.clone())
@@ -379,6 +423,13 @@ pub fn show(
                     if output.response.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::Text);
                     }
+                }
+                if let Some(range) = indented.filter(|r| doc.text.get(r.clone()).is_some()) {
+                    output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(doc.text[..range.start].chars().count()),
+                        egui::text::CCursor::new(doc.text[..range.end].chars().count()),
+                    )));
+                    output.state.store(ctx, editor_id);
                 }
                 if output.response.changed() {
                     ctx.request_repaint();

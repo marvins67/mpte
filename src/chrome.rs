@@ -303,6 +303,18 @@ pub fn partition_controls(
                     }
                 }
                 ui.label(partition.selection_size(window.selection.clone()));
+                for (label, tooltip, italic) in [
+                    ("G", "Gras · Cmd/Ctrl+B", false),
+                    ("I", "Italique · Cmd/Ctrl+I", true),
+                ] {
+                    let selected = partition.has_style(window.selection.clone(), italic);
+                    if ui.add_enabled(valid, egui::Button::new(label).selected(selected))
+                        .on_hover_text(tooltip)
+                        .clicked()
+                    {
+                        actions.push(Action::PartitionStyle(italic));
+                    }
+                }
                 if ui.button("Séparation")
                     .on_hover_text("Insérer un trait sur toute la largeur utile, après la ligne du curseur")
                     .clicked()
@@ -323,7 +335,28 @@ pub fn partition_controls(
                 {
                     actions.push(Action::PartitionPdf);
                 }
-                ui.label(format!("A4 · {} page(s) · marges 15 mm", doc.partition_pages));
+                ui.label(format!("A4 · {} page(s)", doc.partition_pages));
+                ui.menu_button("Marges…", |ui| {
+                    let mut margins = partition.margins();
+                    ui.label("Marges A4 (mm)");
+                    for (label, value) in [
+                        ("Haut", &mut margins.top),
+                        ("Droite", &mut margins.right),
+                        ("Bas", &mut margins.bottom),
+                        ("Gauche", &mut margins.left),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value).range(0.0..=70.0).speed(0.5).suffix(" mm"));
+                        });
+                    }
+                    if ui.button("Rétablir 15 mm").clicked() {
+                        margins = Default::default();
+                    }
+                    if margins != partition.margins() {
+                        actions.push(Action::PartitionMargins(margins));
+                    }
+                });
                 if doc.partition_overflow > 0 {
                     ui.colored_label(Color32::from_rgb(185, 40, 35), format!("{} ligne(s) trop longue(s)", doc.partition_overflow))
                         .on_hover_text("Les traits rouges signalent les lignes qui dépassent la marge A4. Réduisez leur taille ou ajoutez un retour à la ligne.");
