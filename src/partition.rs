@@ -193,7 +193,10 @@ impl Partition {
                 .repeats
                 .iter()
                 .all(|r| r.start < r.end && r.end <= data.lines.len())
-            && data.repeats.windows(2).all(|pair| pair[0].end <= pair[1].start)
+            && data
+                .repeats
+                .windows(2)
+                .all(|pair| pair[0].end <= pair[1].start)
             && data
                 .lines
                 .iter()
@@ -524,18 +527,17 @@ impl Partition {
             let mut first = block.start;
             while first < end {
                 let page = (galley.rows[first].rect.top() / stride).floor() as usize;
-                let last = first + galley.rows[first..end].partition_point(|row| {
-                    (row.rect.top() / stride).floor() as usize == page
-                });
+                let last = first
+                    + galley.rows[first..end]
+                        .partition_point(|row| (row.rect.top() / stride).floor() as usize == page);
                 let top = galley.rows[first].rect.top();
                 let bottom = galley.rows[last - 1].rect.bottom();
                 frames.push(RepeatFrame {
                     page,
-                    rect: Rect::from_min_max(
-                        pos2(0.0, top),
-                        pos2(self.margins.width(), bottom),
-                    ),
+                    rect: Rect::from_min_max(pos2(0.0, top), pos2(self.margins.width(), bottom)),
                     label: first == block.start,
+                    label_y: top
+                        .max(page as f32 * stride - Margins::points(self.margins.top) + 6.0),
                 });
                 first = last;
             }
@@ -816,7 +818,7 @@ fn remap_repeats(repeats: &mut Vec<Range<usize>>, start: usize, old_end: usize, 
             r.end = map(r.end);
         }
         r.start = r.start.max(previous_end);
-        if r.is_empty() {
+        if Range::is_empty(r) {
             return false;
         }
         previous_end = r.end;
@@ -831,6 +833,7 @@ pub struct RepeatFrame {
     pub page: usize,
     pub rect: Rect,
     pub label: bool,
+    label_y: f32,
 }
 
 impl RepeatFrame {
@@ -848,9 +851,9 @@ impl RepeatFrame {
         // Break the upper rule around a small, vector-drawn multiplication
         // sign and numeral. Both renderers use exactly these same coordinates.
         let x = r.right() - 26.0;
-        let y = r.top();
-        lines.push([r.left_top(), pos2(x - 3.0, y)]);
-        lines.push([pos2(x + 19.0, y), r.right_top()]);
+        lines.push([r.left_top(), pos2(x - 3.0, r.top())]);
+        lines.push([pos2(x + 19.0, r.top()), r.right_top()]);
+        let y = self.label_y;
         lines.push([pos2(x, y - 3.0), pos2(x + 6.0, y + 3.0)]);
         lines.push([pos2(x + 6.0, y - 3.0), pos2(x, y + 3.0)]);
         let two = [
@@ -864,12 +867,10 @@ impl RepeatFrame {
             (9.0, 5.0),
             (16.0, 5.0),
         ];
-        lines.extend(two.windows(2).map(|p| {
-            [
-                pos2(x + p[0].0, y + p[0].1),
-                pos2(x + p[1].0, y + p[1].1),
-            ]
-        }));
+        lines.extend(
+            two.windows(2)
+                .map(|p| [pos2(x + p[0].0, y + p[0].1), pos2(x + p[1].0, y + p[1].1)]),
+        );
         lines
     }
 }
@@ -1058,7 +1059,12 @@ pub fn show(
                 );
             }
             ui.painter().set(background, Shape::Vec(shapes));
-            for frame in doc.partition.as_ref().unwrap().repeat_frames(&output.galley) {
+            for frame in doc
+                .partition
+                .as_ref()
+                .unwrap()
+                .repeat_frames(&output.galley)
+            {
                 let offset = output.galley_pos.to_vec2();
                 if !frame.rect.translate(offset).expand(6.0).intersects(clip) {
                     continue;
@@ -1134,7 +1140,8 @@ mod tests {
         let mut text = "Intro\nété\nAm\nFin".to_string();
         let mut score = Partition::new(&text);
         score.toggle_repeat(6..15);
-        assert_eq!(score.repeats, vec![1..3]);
+        assert_eq!(score.repeats.len(), 1);
+        assert_eq!(score.repeats[0], 1..3);
         assert!(score.is_repeat(7..7));
         assert!(!score.can_toggle_repeat(0..15));
         let saved = score.data();
@@ -1151,11 +1158,14 @@ mod tests {
                 .is_empty()
         );
         score.sync("Titre\nIntro\nété\nAm\nFin", 0..0);
-        assert_eq!(score.repeats, vec![2..4]);
+        assert_eq!(score.repeats.len(), 1);
+        assert_eq!(score.repeats[0], 2..4);
         score.sync("Titre\nIntro\nété\nC\nAm\nFin", 0..0);
-        assert_eq!(score.repeats, vec![2..5]);
+        assert_eq!(score.repeats.len(), 1);
+        assert_eq!(score.repeats[0], 2..5);
         score.undo(&mut text, 0..0, false).unwrap();
-        assert_eq!(score.repeats, vec![2..4]);
+        assert_eq!(score.repeats.len(), 1);
+        assert_eq!(score.repeats[0], 2..4);
         score.undo(&mut text, 0..0, false).unwrap();
         assert_eq!(score.data(), saved);
         score.toggle_repeat(7..7);

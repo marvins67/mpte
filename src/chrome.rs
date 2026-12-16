@@ -321,7 +321,7 @@ pub fn partition_controls(
                         actions.push(Action::PartitionStyle(italic));
                     }
                 }
-                if ui.button("Séparation")
+                if ui.add(egui::Button::new("Séparation").wrap_mode(egui::TextWrapMode::Extend))
                     .on_hover_text("Insérer un trait sur toute la largeur utile, après la ligne du curseur")
                     .clicked()
                 {
@@ -329,7 +329,7 @@ pub fn partition_controls(
                 }
                 let id = window.tabs[window.active];
                 let caret = crate::partition::caret(ctx, id, &doc.text);
-                if ui.add(egui::Button::new("Centrer").selected(partition.is_centered(caret)))
+                if ui.add(egui::Button::new("Centrer").wrap_mode(egui::TextWrapMode::Extend).selected(partition.is_centered(caret)))
                     .on_hover_text("Centrer ou aligner à gauche uniquement la ligne du curseur")
                     .clicked()
                 {
@@ -339,6 +339,7 @@ pub fn partition_controls(
                     .add_enabled(
                         partition.can_toggle_repeat(window.selection.clone()),
                         egui::Button::new("Répétition ×2")
+                            .wrap_mode(egui::TextWrapMode::Extend)
                             .selected(partition.is_repeat(window.selection.clone())),
                     )
                     .on_hover_text("Encadrer les lignes sélectionnées ; recliquer ou placer le curseur dans le cadre pour le retirer")
