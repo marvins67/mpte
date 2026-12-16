@@ -549,10 +549,12 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
             {
                 let doc = state.docs.get_mut(&id).unwrap();
-                if let Some(range) = doc.partition.as_mut().unwrap().indent(
-                    &mut doc.text,
-                    window.selection.clone(),
-                ) {
+                if let Some(range) = doc
+                    .partition
+                    .as_mut()
+                    .unwrap()
+                    .indent(&mut doc.text, window.selection.clone())
+                {
                     window.selection = range.clone();
                     window.jump = Some((id, range));
                     doc.revision += 1;

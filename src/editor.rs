@@ -368,10 +368,12 @@ pub fn show(
                         }
                         let mut state =
                             egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
-                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(doc.text[..start].chars().count()),
-                            egui::text::CCursor::new(doc.text[..end].chars().count()),
-                        )));
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(doc.text[..start].chars().count()),
+                                egui::text::CCursor::new(doc.text[..end].chars().count()),
+                            )));
                         state.store(ctx, editor_id);
                         indented = Some(
                             selection.start
@@ -437,10 +439,13 @@ pub fn show(
                     }
                 }
                 if let Some(range) = indented.filter(|r| doc.text.get(r.clone()).is_some()) {
-                    output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(doc.text[..range.start].chars().count()),
-                        egui::text::CCursor::new(doc.text[..range.end].chars().count()),
-                    )));
+                    output
+                        .state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(doc.text[..range.start].chars().count()),
+                            egui::text::CCursor::new(doc.text[..range.end].chars().count()),
+                        )));
                     output.state.clone().store(ctx, editor_id);
                 }
                 if output.response.changed() {
