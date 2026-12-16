@@ -94,9 +94,12 @@ impl Export {
                         continue;
                     }
                     let font_id = &self.galley.job.sections[glyph.section_index as usize]
-                        .format.font_id;
-                    let faces = &fonts.iter().find(|(family, _)| *family == font_id.family)
-                        .ok_or("Export PDF : famille de police inconnue.")?.1;
+                        .format
+                        .font_id;
+                    let (_, faces) = fonts
+                        .iter()
+                        .find(|(family, _)| family == &font_id.family)
+                        .ok_or("Export PDF : famille de police inconnue.")?;
                     let find = |ch| {
                         faces.iter().find_map(|(face, tweak)| {
                             face.glyph_index(ch).map(|id| (face, tweak, id))
@@ -109,10 +112,7 @@ impl Export {
                     let Some(bounds) = face.glyph_bounding_box(id) else {
                         continue;
                     };
-                    let size = self.galley.job.sections[glyph.section_index as usize]
-                        .format
-                        .font_id
-                        .size;
+                    let size = font_id.size;
                     let height = f32::from(face.ascender()) - f32::from(face.descender());
                     let pixel_scale = (size * self.pixels_per_point * tweak * height
                         / f32::from(face.units_per_em()))
@@ -219,6 +219,16 @@ mod tests {
             );
             let mut score = partition::Partition::new(&text);
             score.resize(0.."Été — accords ♯ ♭".len(), 10.0, false);
+            score.toggle_style(0.."Été".len(), false);
+            score.toggle_style(0.."Été".len(), true);
+            score.set_margins(
+                Margins {
+                    left: 20.0,
+                    right: 10.0,
+                    ..Default::default()
+                },
+                0..0,
+            );
             score.toggle_center(0, 0..0);
             score.insert_separator(&mut text, 0, 0..0);
             let before = score.data();

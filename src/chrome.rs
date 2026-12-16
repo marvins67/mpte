@@ -308,7 +308,13 @@ pub fn partition_controls(
                     ("I", "Italique · Cmd/Ctrl+I", true),
                 ] {
                     let selected = partition.has_style(window.selection.clone(), italic);
-                    if ui.add_enabled(valid, egui::Button::new(label).selected(selected))
+                    let caption = if italic {
+                        egui::RichText::new(label).italics()
+                    } else {
+                        egui::RichText::new(label).strong()
+                    };
+                    if ui
+                        .add_enabled(valid, egui::Button::new(caption).selected(selected))
                         .on_hover_text(tooltip)
                         .clicked()
                     {
@@ -347,7 +353,12 @@ pub fn partition_controls(
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(label);
-                            ui.add(egui::DragValue::new(value).range(0.0..=70.0).speed(0.5).suffix(" mm"));
+                            ui.add(
+                                egui::DragValue::new(value)
+                                    .range(0.0..=70.0)
+                                    .speed(0.5)
+                                    .suffix(" mm"),
+                            );
                         });
                     }
                     if ui.button("Rétablir 15 mm").clicked() {

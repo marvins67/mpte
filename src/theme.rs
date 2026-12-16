@@ -26,14 +26,33 @@ pub fn font_definitions() -> egui::FontDefinitions {
         .families
         .insert(crate::partition::font_family(), family);
     for (bold, italic, name, bytes) in [
-        (true, false, "Roboto Mono Bold", include_bytes!("../assets/fonts/RobotoMono-Bold.ttf").as_slice()),
-        (false, true, "Roboto Mono Italic", include_bytes!("../assets/fonts/RobotoMono-Italic.ttf").as_slice()),
-        (true, true, "Roboto Mono Bold Italic", include_bytes!("../assets/fonts/RobotoMono-BoldItalic.ttf").as_slice()),
+        (
+            true,
+            false,
+            "Roboto Mono Bold",
+            include_bytes!("../assets/fonts/RobotoMono-Bold.ttf").as_slice(),
+        ),
+        (
+            false,
+            true,
+            "Roboto Mono Italic",
+            include_bytes!("../assets/fonts/RobotoMono-Italic.ttf").as_slice(),
+        ),
+        (
+            true,
+            true,
+            "Roboto Mono Bold Italic",
+            include_bytes!("../assets/fonts/RobotoMono-BoldItalic.ttf").as_slice(),
+        ),
     ] {
-        fonts.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
+        fonts
+            .font_data
+            .insert(name.into(), egui::FontData::from_static(bytes).into());
         let mut family = vec![name.into()];
         family.extend(fonts.families[&egui::FontFamily::Monospace].clone());
-        fonts.families.insert(crate::partition::styled_family(bold, italic), family);
+        fonts
+            .families
+            .insert(crate::partition::styled_family(bold, italic), family);
     }
     fonts
 }

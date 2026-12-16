@@ -544,7 +544,9 @@ impl Partition {
 
     pub fn has_style(&self, range: Range<usize>, italic: bool) -> bool {
         self.char_range(range).is_some_and(|chars| {
-            self.styles[chars].iter().all(|style| style[usize::from(italic)])
+            self.styles[chars]
+                .iter()
+                .all(|style| style[usize::from(italic)])
         })
     }
 
@@ -563,7 +565,10 @@ impl Partition {
         let offsets = crate::editor::indent_offsets(text, selection.clone())?;
         let offsets: Vec<_> = offsets
             .into_iter()
-            .filter(|&offset| self.line_at(offset).is_some_and(|line| !self.is_separator(line)))
+            .filter(|&offset| {
+                self.line_at(offset)
+                    .is_some_and(|line| !self.is_separator(line))
+            })
             .collect();
         if offsets.is_empty() {
             return None;
@@ -578,7 +583,8 @@ impl Partition {
             text.insert(offset, '\t');
         }
         self.text.clone_from(text);
-        let start = selection.start + offsets.iter().filter(|&&i| i <= selection.start).count();
+        let start = selection.start
+            + offsets.iter().filter(|&&i| i <= selection.start).count();
         let end = selection.end + offsets.iter().filter(|&&i| i < selection.end).count();
         Some(start..end)
     }
@@ -790,7 +796,8 @@ pub fn show(
             let start = ui.next_widget_position() + vec2(20.0, 20.0);
             let left = start.x + ((ui.available_width() - PAGE_WIDTH - 40.0) / 2.0).max(0.0);
             let page_origin = pos2(left, start.y);
-            let text_origin = page_origin + vec2(Margins::points(margins.left), Margins::points(margins.top));
+            let text_origin = page_origin
+                + vec2(Margins::points(margins.left), Margins::points(margins.top));
             let background = ui.painter().add(Shape::Noop);
             let overflow = Cell::new(0);
             let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
@@ -846,8 +853,10 @@ pub fn show(
                 ));
                 shapes.push(Shape::rect_stroke(
                     Rect::from_min_max(
-                        rect.min + vec2(Margins::points(margins.left), Margins::points(margins.top)),
-                        rect.max - vec2(Margins::points(margins.right), Margins::points(margins.bottom)),
+                        rect.min
+                            + vec2(Margins::points(margins.left), Margins::points(margins.top)),
+                        rect.max
+                            - vec2(Margins::points(margins.right), Margins::points(margins.bottom)),
                     ),
                     0.0,
                     Stroke::new(1.0, crate::theme::BORDER),
@@ -933,7 +942,13 @@ mod tests {
         let mut score = Partition::new(&text);
         score.toggle_style(0..5, false);
         score.toggle_style(0..5, true);
-        score.set_margins(Margins { left: 25.0, ..Default::default() }, 0..5);
+        score.set_margins(
+            Margins {
+                left: 25.0,
+                ..Default::default()
+            },
+            0..5,
+        );
         let before = score.data();
         let end = text.len();
         let selected = score.indent(&mut text, 0..end).unwrap();
