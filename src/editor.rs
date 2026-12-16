@@ -356,7 +356,7 @@ pub fn show(
                 let mut indented = None;
                 if doc.column.rectangle.is_none()
                     && ctx.memory(|m| m.has_focus(editor_id))
-                    && !selection.is_empty()
+                    && !Range::is_empty(selection)
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
                 {
                     if let Some(offsets) = indent_offsets(&doc.text, selection.clone()) {
