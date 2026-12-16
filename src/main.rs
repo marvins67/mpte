@@ -1295,6 +1295,8 @@ mod tests {
             }],
         );
         assert_eq!(app.state.lock().unwrap().docs[&id].text, text);
+        // The wrapped panel needs a frame to settle after a viewport resize.
+        let _ = score_frame(&app, &ctx, 540., vec![]);
         let narrow = score_frame(&app, &ctx, 540., vec![]);
         for caption in ["Centrer", "Séparation"] {
             let pos = caption_position(&narrow, caption);

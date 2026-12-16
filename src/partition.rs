@@ -1142,7 +1142,7 @@ mod tests {
         score.toggle_repeat(6..15);
         assert_eq!(score.repeats.len(), 1);
         assert_eq!(score.repeats[0], 1..3);
-        assert!(score.is_repeat(7..7));
+        assert!(score.is_repeat(8..8));
         assert!(!score.can_toggle_repeat(0..15));
         let saved = score.data();
         assert_eq!(
@@ -1168,9 +1168,9 @@ mod tests {
         assert_eq!(score.repeats[0], 2..4);
         score.undo(&mut text, 0..0, false).unwrap();
         assert_eq!(score.data(), saved);
-        score.toggle_repeat(7..7);
+        score.toggle_repeat(8..8);
         assert!(score.repeats.is_empty());
-        score.undo(&mut text, 7..7, false).unwrap();
+        score.undo(&mut text, 8..8, false).unwrap();
         assert_eq!(score.data(), saved);
     }
 
