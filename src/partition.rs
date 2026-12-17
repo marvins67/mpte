@@ -207,12 +207,9 @@ impl Partition {
             && data.margins.valid()
             && data.text == text
             && data.lines.len() == text.split('\n').count()
-            && data
-                .repeats
-                .iter()
-                .all(|r| {
-                    r.start < r.end && r.end <= data.lines.len() && (2..=99).contains(&r.count)
-                })
+            && data.repeats.iter().all(|r| {
+                r.start < r.end && r.end <= data.lines.len() && (2..=99).contains(&r.count)
+            })
             && data
                 .repeats
                 .windows(2)
@@ -740,11 +737,7 @@ impl Partition {
         Some(start..end)
     }
 
-    pub fn outdent(
-        &mut self,
-        text: &mut String,
-        selection: Range<usize>,
-    ) -> Option<Range<usize>> {
+    pub fn outdent(&mut self, text: &mut String, selection: Range<usize>) -> Option<Range<usize>> {
         let offsets = crate::editor::indent_offsets(text, selection.clone())?;
         let removals: Vec<_> = offsets
             .into_iter()
@@ -1393,8 +1386,12 @@ mod tests {
         score.undo(&mut text, range, false).unwrap();
         assert_eq!(score.data(), saved);
         let mut legacy = serde_json::to_value(&saved).unwrap();
-        legacy["repeats"][0].as_object_mut().unwrap().remove("count");
-        let restored = Partition::from_data(serde_json::from_value(legacy).unwrap(), &text).unwrap();
+        legacy["repeats"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("count");
+        let restored =
+            Partition::from_data(serde_json::from_value(legacy).unwrap(), &text).unwrap();
         assert_eq!(restored.repeat_count(0..end), Some(2));
     }
 

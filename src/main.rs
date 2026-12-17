@@ -754,8 +754,8 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                             partition.set_repeat_count(window.selection.clone(), count);
                         } else {
                             partition.toggle_repeat(window.selection.clone());
+                            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
                         }
-                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
                     }
                 }
             }
