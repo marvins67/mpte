@@ -242,7 +242,7 @@ mod tests {
             );
             score.toggle_center(0, 0..0);
             score.insert_separator(&mut text, 0, 0..0);
-            score.toggle_repeat(0..text.len());
+            score.set_repeat_count(0..text.len(), 12);
             let before = score.data();
             let export = Export::new(ctx, &score, &text).unwrap();
             assert!(partition::page_count(&export.galley) >= 2);
@@ -250,6 +250,7 @@ mod tests {
             assert!(export.separators[1]);
             assert!(export.repeats.len() > 1);
             assert!(export.repeats[0].label);
+            assert_eq!(export.repeats[0].count, 12);
             let bytes = export.bytes().unwrap();
             assert!(bytes.starts_with(b"%PDF-1.7"));
             assert!(bytes.ends_with(b"%%EOF"));

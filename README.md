@@ -67,7 +67,7 @@ Sous Linux, Ctrl remplace Cmd.
 | Cmd+0 | Rétablir la police de l’éditeur à 14 points |
 | Cmd+Q | Quitter MPTE |
 
-Tab indente les lignes touchées par une sélection, sans supprimer le texte. En mode Partition, Cmd+B et Cmd+I (Ctrl sous Linux) basculent le gras et l’italique sur la sélection, comme les boutons G et I. Les styles et les marges sont conservés dans le fichier compagnon et à l’export PDF.
+Tab indente les lignes touchées par une sélection, sans supprimer le texte. En mode Partition, Maj+Tab retire une tabulation ou jusqu’à quatre espaces en début de chaque ligne sélectionnée. En mode Partition, Cmd+B et Cmd+I (Ctrl sous Linux) basculent le gras et l’italique sur la sélection, comme les boutons G et I. Les styles et les marges sont conservés dans le fichier compagnon et à l’export PDF.
 
 Couper, copier, coller, sélectionner, annuler et rétablir utilisent les
 raccourcis habituels du composant de texte.
@@ -175,13 +175,15 @@ la réaligne à gauche. Même avec une sélection sur plusieurs lignes, seule ce
 du curseur actif est concernée. Le bouton reste enfoncé sur une ligne centrée.
 Le centrage n’ajoute aucun espace au texte et une nouvelle ligne commence à gauche.
 
-**Répétition ×2** encadre les lignes sélectionnées sur toute la largeur utile,
-avec un trait fin et la mention ×2 en haut à droite. Le texte ne bouge pas et
+**Répétition** encadre les lignes sélectionnées sur toute la largeur utile,
+avec un trait fin et la mention ×2 en haut à droite par défaut. Le champ ×n
+adjacent permet de choisir de 2 à 99 passages, sur la sélection ou en plaçant
+le curseur dans un cadre existant. Modifier ce champ crée ou actualise le cadre. Le texte ne bouge pas et
 le fichier texte ne reçoit aucun caractère supplémentaire. Un second clic sur
 le même bloc (ou avec le curseur dans le cadre, sans sélection) retire la reprise.
 Les blocs ne se chevauchent pas : retirer le cadre existant avant de redéfinir
 une sélection qui le recoupe. Si le bloc traverse plusieurs pages, chaque page
-contient son fragment encadré ; ×2 apparaît une seule fois au début du bloc.
+contient son fragment encadré ; ×n apparaît une seule fois au début du bloc.
 
 Les lignes ne sont pas coupées automatiquement pour préserver l’alignement des
 accords et des paroles. Une ligne qui dépasse la marge droite est signalée en

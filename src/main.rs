@@ -65,6 +65,7 @@ enum Action {
     PartitionSeparator,
     PartitionCenter,
     PartitionRepeat,
+    PartitionRepeatCount(u8),
     PartitionPdf,
 }
 enum TaskResult {
@@ -546,16 +547,28 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                     actions.push(Action::PartitionStyle(true));
                 }
             });
-            if !window.selection.is_empty()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
-            {
+            let indent = if window.selection.is_empty() {
+                None
+            } else {
+                ctx.input_mut(|i| {
+                    if i.consume_key(Modifiers::SHIFT, Key::Tab) {
+                        Some(false)
+                    } else if i.consume_key(Modifiers::NONE, Key::Tab) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(forward) = indent {
                 let doc = state.docs.get_mut(&id).unwrap();
-                if let Some(range) = doc
-                    .partition
-                    .as_mut()
-                    .unwrap()
-                    .indent(&mut doc.text, window.selection.clone())
-                {
+                let partition = doc.partition.as_mut().unwrap();
+                let range = if forward {
+                    partition.indent(&mut doc.text, window.selection.clone())
+                } else {
+                    partition.outdent(&mut doc.text, window.selection.clone())
+                };
+                if let Some(range) = range {
                     window.selection = range.clone();
                     window.jump = Some((id, range));
                     doc.revision += 1;
@@ -732,12 +745,16 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
                     }
                 }
             }
-            Action::PartitionRepeat => {
+            Action::PartitionRepeat | Action::PartitionRepeatCount(_) => {
                 if let Some(id) = active {
                     let doc = state.docs.get_mut(&id).unwrap();
                     if let Some(partition) = doc.partition.as_mut().filter(|p| p.active) {
                         partition.sync(&doc.text, window.selection.clone());
-                        partition.toggle_repeat(window.selection.clone());
+                        if let Action::PartitionRepeatCount(count) = action {
+                            partition.set_repeat_count(window.selection.clone(), count);
+                        } else {
+                            partition.toggle_repeat(window.selection.clone());
+                        }
                         ctx.memory_mut(|m| m.request_focus(egui::Id::new(("text", id))));
                     }
                 }

@@ -335,10 +335,12 @@ pub fn partition_controls(
                 {
                     actions.push(Action::PartitionCenter);
                 }
+                let repeat_enabled = partition.can_toggle_repeat(window.selection.clone());
+                let mut count = partition.repeat_count(window.selection.clone()).unwrap_or(2);
                 if ui
                     .add_enabled(
-                        partition.can_toggle_repeat(window.selection.clone()),
-                        egui::Button::new("Répétition ×2")
+                        repeat_enabled,
+                        egui::Button::new("Répétition")
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .selected(partition.is_repeat(window.selection.clone())),
                     )
@@ -346,6 +348,16 @@ pub fn partition_controls(
                     .clicked()
                 {
                     actions.push(Action::PartitionRepeat);
+                }
+                if ui
+                    .add_enabled(
+                        repeat_enabled,
+                        egui::DragValue::new(&mut count).range(2..=99).prefix("×"),
+                    )
+                    .on_hover_text("Nombre de passages (2 à 99) : modifier le cadre actuel ou créer un cadre sur la sélection")
+                    .changed()
+                {
+                    actions.push(Action::PartitionRepeatCount(count));
                 }
                 if ui.button("Exporter PDF…")
                     .on_hover_text("Exporter les pages A4 en PDF, puis les imprimer depuis Aperçu sur Mac")

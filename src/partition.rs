@@ -110,6 +110,24 @@ pub struct Run {
     italic: bool,
 }
 
+fn default_repeat_count() -> u8 {
+    2
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct RepeatBlock {
+    start: usize,
+    end: usize,
+    #[serde(default = "default_repeat_count")]
+    count: u8,
+}
+
+impl RepeatBlock {
+    fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+}
+
 /// The text fingerprint is deliberately the full source: stale metadata is never
 /// applied to unrelated characters after a file was changed in another editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,7 +141,7 @@ pub struct Data {
     #[serde(default)]
     lines: Vec<LineStyle>,
     #[serde(default)]
-    repeats: Vec<Range<usize>>,
+    repeats: Vec<RepeatBlock>,
 }
 
 impl Data {
@@ -131,7 +149,7 @@ impl Data {
         self.text.capacity()
             + self.runs.capacity() * std::mem::size_of::<Run>()
             + self.lines.capacity() * std::mem::size_of::<LineStyle>()
-            + self.repeats.capacity() * std::mem::size_of::<Range<usize>>()
+            + self.repeats.capacity() * std::mem::size_of::<RepeatBlock>()
     }
 }
 
@@ -142,7 +160,7 @@ struct Snapshot {
     styles: Vec<[bool; 2]>,
     margins: Margins,
     lines: Vec<LineStyle>,
-    repeats: Vec<Range<usize>>,
+    repeats: Vec<RepeatBlock>,
     selection: Range<usize>,
 }
 
@@ -154,7 +172,7 @@ pub struct Partition {
     styles: Vec<[bool; 2]>,
     margins: Margins,
     lines: Vec<LineStyle>,
-    repeats: Vec<Range<usize>>,
+    repeats: Vec<RepeatBlock>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     revision: u64,
@@ -192,7 +210,9 @@ impl Partition {
             && data
                 .repeats
                 .iter()
-                .all(|r| r.start < r.end && r.end <= data.lines.len())
+                .all(|r| {
+                    r.start < r.end && r.end <= data.lines.len() && (2..=99).contains(&r.count)
+                })
             && data
                 .repeats
                 .windows(2)
@@ -270,7 +290,7 @@ impl Partition {
             + self.sizes.capacity() * std::mem::size_of::<f32>()
             + self.styles.capacity() * std::mem::size_of::<[bool; 2]>()
             + self.lines.capacity() * std::mem::size_of::<LineStyle>()
-            + self.repeats.capacity() * std::mem::size_of::<Range<usize>>()
+            + self.repeats.capacity() * std::mem::size_of::<RepeatBlock>()
             + self
                 .undo
                 .iter()
@@ -483,14 +503,18 @@ impl Partition {
         let selected = self.text.get(selection.clone())?;
         let first = self.line_at(selection.start)?;
         if selection.is_empty() {
-            return self.repeats.iter().find(|r| r.contains(&first)).cloned();
+            return self
+                .repeats
+                .iter()
+                .find(|r| r.range().contains(&first))
+                .map(RepeatBlock::range);
         }
         let last = self.line_at(selection.end)? + usize::from(!selected.ends_with('\n'));
         let target = first..last;
         if self
             .repeats
             .iter()
-            .any(|r| *r != target && r.start < target.end && target.start < r.end)
+            .any(|r| r.range() != target && r.start < target.end && target.start < r.end)
         {
             return None;
         }
@@ -501,9 +525,39 @@ impl Partition {
         self.repeat_target(selection).is_some()
     }
 
+    pub fn repeat_count(&self, selection: Range<usize>) -> Option<u8> {
+        let target = self.repeat_target(selection)?;
+        self.repeats
+            .iter()
+            .find(|r| r.range() == target)
+            .map(|r| r.count)
+    }
+
     pub fn is_repeat(&self, selection: Range<usize>) -> bool {
-        self.repeat_target(selection)
-            .is_some_and(|target| self.repeats.contains(&target))
+        self.repeat_count(selection).is_some()
+    }
+
+    pub fn set_repeat_count(&mut self, selection: Range<usize>, count: u8) {
+        if !(2..=99).contains(&count) || self.repeat_count(selection.clone()) == Some(count) {
+            return;
+        }
+        let Some(target) = self.repeat_target(selection.clone()) else {
+            return;
+        };
+        self.checkpoint(selection);
+        if let Some(block) = self.repeats.iter_mut().find(|r| r.range() == target) {
+            block.count = count;
+        } else {
+            let index = self.repeats.partition_point(|r| r.start < target.start);
+            self.repeats.insert(
+                index,
+                RepeatBlock {
+                    start: target.start,
+                    end: target.end,
+                    count,
+                },
+            );
+        }
     }
 
     pub fn toggle_repeat(&mut self, selection: Range<usize>) {
@@ -511,11 +565,18 @@ impl Partition {
             return;
         };
         self.checkpoint(selection);
-        if let Some(index) = self.repeats.iter().position(|r| *r == target) {
+        if let Some(index) = self.repeats.iter().position(|r| r.range() == target) {
             self.repeats.remove(index);
         } else {
             let index = self.repeats.partition_point(|r| r.start < target.start);
-            self.repeats.insert(index, target);
+            self.repeats.insert(
+                index,
+                RepeatBlock {
+                    start: target.start,
+                    end: target.end,
+                    count: default_repeat_count(),
+                },
+            );
         }
     }
 
@@ -536,6 +597,7 @@ impl Partition {
                     page,
                     rect: Rect::from_min_max(pos2(0.0, top), pos2(self.margins.width(), bottom)),
                     label: first == block.start,
+                    count: block.count,
                     label_y: top
                         .max(page as f32 * stride - Margins::points(self.margins.top) + 6.0),
                 });
@@ -678,6 +740,45 @@ impl Partition {
         Some(start..end)
     }
 
+    pub fn outdent(
+        &mut self,
+        text: &mut String,
+        selection: Range<usize>,
+    ) -> Option<Range<usize>> {
+        let offsets = crate::editor::indent_offsets(text, selection.clone())?;
+        let removals: Vec<_> = offsets
+            .into_iter()
+            .filter_map(|offset| {
+                let tail = &text[offset..];
+                let count = if tail.starts_with('\t') {
+                    1
+                } else {
+                    tail.bytes().take(4).take_while(|&b| b == b' ').count()
+                };
+                (count > 0).then_some((offset, count))
+            })
+            .collect();
+        if removals.is_empty() {
+            return None;
+        }
+        self.checkpoint(selection.clone());
+        for &(offset, count) in removals.iter().rev() {
+            let index = text[..offset].chars().count();
+            self.sizes.drain(index..index + count);
+            self.styles.drain(index..index + count);
+            text.replace_range(offset..offset + count, "");
+        }
+        self.text.clone_from(text);
+        let shift = |point: usize| {
+            point
+                - removals
+                    .iter()
+                    .map(|&(offset, count)| point.saturating_sub(offset).min(count))
+                    .sum::<usize>()
+        };
+        Some(shift(selection.start)..shift(selection.end))
+    }
+
     pub fn selection_size(&self, range: Range<usize>) -> String {
         let Some(chars) = self.char_range(range) else {
             return "Sélectionnez du texte".into();
@@ -784,12 +885,12 @@ fn snapshot_bytes(snapshot: &Snapshot) -> usize {
         + snapshot.sizes.capacity() * std::mem::size_of::<f32>()
         + snapshot.styles.capacity() * std::mem::size_of::<[bool; 2]>()
         + snapshot.lines.capacity() * std::mem::size_of::<LineStyle>()
-        + snapshot.repeats.capacity() * std::mem::size_of::<Range<usize>>()
+        + snapshot.repeats.capacity() * std::mem::size_of::<RepeatBlock>()
 }
 
 // Track line blocks across the same changed interval used by line formatting.
 // Insertions strictly inside a block extend it; at its boundaries they stay outside.
-fn remap_repeats(repeats: &mut Vec<Range<usize>>, start: usize, old_end: usize, added: usize) {
+fn remap_repeats(repeats: &mut Vec<RepeatBlock>, start: usize, old_end: usize, added: usize) {
     let removed = old_end - start;
     if added == removed {
         return;
@@ -818,7 +919,7 @@ fn remap_repeats(repeats: &mut Vec<Range<usize>>, start: usize, old_end: usize, 
             r.end = map(r.end);
         }
         r.start = r.start.max(previous_end);
-        if Range::is_empty(r) {
+        if r.start >= r.end {
             return false;
         }
         previous_end = r.end;
@@ -833,6 +934,7 @@ pub struct RepeatFrame {
     pub page: usize,
     pub rect: Rect,
     pub label: bool,
+    pub count: u8,
     label_y: f32,
 }
 
@@ -850,28 +952,122 @@ impl RepeatFrame {
         }
         // Break the upper rule around a small, vector-drawn multiplication
         // sign and numeral. Both renderers use exactly these same coordinates.
-        let x = r.right() - 26.0;
+        let digits = self.count.to_string();
+        let x = r.right() - 26.0 - 9.0 * (digits.len() - 1) as f32;
         lines.push([r.left_top(), pos2(x - 3.0, r.top())]);
-        lines.push([pos2(x + 19.0, r.top()), r.right_top()]);
+        lines.push([pos2(r.right() - 7.0, r.top()), r.right_top()]);
         let y = self.label_y;
         lines.push([pos2(x, y - 3.0), pos2(x + 6.0, y + 3.0)]);
         lines.push([pos2(x + 6.0, y - 3.0), pos2(x, y + 3.0)]);
-        let two = [
-            (9.0, -2.0),
-            (9.7, -4.0),
-            (11.4, -5.0),
-            (13.7, -5.0),
-            (15.4, -4.0),
-            (16.0, -2.2),
-            (15.2, -0.5),
-            (9.0, 5.0),
-            (16.0, 5.0),
-        ];
-        lines.extend(
-            two.windows(2)
-                .map(|p| [pos2(x + p[0].0, y + p[0].1), pos2(x + p[1].0, y + p[1].1)]),
-        );
+        for (index, digit) in digits.bytes().enumerate() {
+            let dx = x + 9.0 + 9.0 * index as f32;
+            for path in digit_paths(digit) {
+                lines.extend(
+                    path.windows(2)
+                        .map(|p| [pos2(dx + p[0].0, y + p[0].1), pos2(dx + p[1].0, y + p[1].1)]),
+                );
+            }
+        }
         lines
+    }
+}
+
+// Compact single-stroke numerals, shared by screen and vector PDF output.
+fn digit_paths(digit: u8) -> &'static [&'static [(f32, f32)]] {
+    match digit {
+        b'0' => &[&[
+            (1., -4.),
+            (5., -4.),
+            (7., -2.),
+            (7., 3.),
+            (5., 5.),
+            (1., 5.),
+            (0., 3.),
+            (0., -2.),
+            (1., -4.),
+        ]],
+        b'1' => &[&[(1., -2.), (4., -5.), (4., 5.)], &[(1., 5.), (7., 5.)]],
+        b'2' => &[&[
+            (0., -2.),
+            (1., -4.),
+            (3., -5.),
+            (5., -5.),
+            (7., -3.),
+            (7., -1.),
+            (0., 5.),
+            (7., 5.),
+        ]],
+        b'3' => &[&[
+            (0., -4.),
+            (2., -5.),
+            (5., -5.),
+            (7., -3.),
+            (5., 0.),
+            (3., 0.),
+            (5., 0.),
+            (7., 2.),
+            (6., 4.),
+            (4., 5.),
+            (1., 5.),
+            (0., 4.),
+        ]],
+        b'4' => &[&[(5., -5.), (0., 2.), (7., 2.)], &[(5., -5.), (5., 5.)]],
+        b'5' => &[&[
+            (7., -5.),
+            (1., -5.),
+            (0., 0.),
+            (4., -1.),
+            (7., 1.),
+            (7., 3.),
+            (5., 5.),
+            (1., 5.),
+            (0., 4.),
+        ]],
+        b'6' => &[&[
+            (6., -5.),
+            (3., -5.),
+            (0., -2.),
+            (0., 3.),
+            (2., 5.),
+            (5., 5.),
+            (7., 3.),
+            (7., 1.),
+            (5., -1.),
+            (2., -1.),
+            (0., 1.),
+        ]],
+        b'7' => &[&[(0., -5.), (7., -5.), (2., 5.)]],
+        b'8' => &[&[
+            (3., 0.),
+            (0., -2.),
+            (1., -4.),
+            (3., -5.),
+            (5., -5.),
+            (7., -3.),
+            (6., -1.),
+            (3., 0.),
+            (0., 2.),
+            (1., 4.),
+            (3., 5.),
+            (5., 5.),
+            (7., 3.),
+            (6., 1.),
+            (3., 0.),
+        ]],
+        b'9' => &[&[
+            (7., 0.),
+            (5., 1.),
+            (2., 1.),
+            (0., -1.),
+            (0., -3.),
+            (2., -5.),
+            (5., -5.),
+            (7., -3.),
+            (7., 2.),
+            (4., 5.),
+            (1., 5.),
+        ]],
+        _ => &[],
     }
 }
 
@@ -1141,7 +1337,7 @@ mod tests {
         let mut score = Partition::new(&text);
         score.toggle_repeat(6..15);
         assert_eq!(score.repeats.len(), 1);
-        assert_eq!(score.repeats[0], 1..3);
+        assert_eq!(score.repeats[0].range(), 1..3);
         assert!(score.is_repeat(8..8));
         assert!(!score.can_toggle_repeat(0..15));
         let saved = score.data();
@@ -1159,19 +1355,47 @@ mod tests {
         );
         score.sync("Titre\nIntro\nété\nAm\nFin", 0..0);
         assert_eq!(score.repeats.len(), 1);
-        assert_eq!(score.repeats[0], 2..4);
+        assert_eq!(score.repeats[0].range(), 2..4);
         score.sync("Titre\nIntro\nété\nC\nAm\nFin", 0..0);
         assert_eq!(score.repeats.len(), 1);
-        assert_eq!(score.repeats[0], 2..5);
+        assert_eq!(score.repeats[0].range(), 2..5);
         score.undo(&mut text, 0..0, false).unwrap();
         assert_eq!(score.repeats.len(), 1);
-        assert_eq!(score.repeats[0], 2..4);
+        assert_eq!(score.repeats[0].range(), 2..4);
         score.undo(&mut text, 0..0, false).unwrap();
         assert_eq!(score.data(), saved);
         score.toggle_repeat(8..8);
         assert!(score.repeats.is_empty());
         score.undo(&mut text, 8..8, false).unwrap();
         assert_eq!(score.data(), saved);
+    }
+
+    #[test]
+    fn repeat_counts_and_outdent_preserve_metadata() {
+        let mut text = "  été\n\tAm\n    G\nFin".to_string();
+        let mut score = Partition::new(&text);
+        let end = text.find("Fin").unwrap();
+        score.toggle_repeat(0..end);
+        assert_eq!(score.repeat_count(0..end), Some(2));
+        score.set_repeat_count(2..2, 12);
+        assert_eq!(score.repeat_count(0..end), Some(12));
+        score.toggle_style(2..7, false);
+        let saved = score.data();
+        let range = score.outdent(&mut text, 0..end).unwrap();
+        assert_eq!(text, "été\nAm\nG\nFin");
+        assert_eq!(range, 0..text.find("Fin").unwrap());
+        assert!(score.has_style(0..5, false));
+        assert_eq!(score.repeat_count(range.clone()), Some(12));
+        assert_eq!(
+            Partition::from_data(score.data(), &text).unwrap().data(),
+            score.data()
+        );
+        score.undo(&mut text, range, false).unwrap();
+        assert_eq!(score.data(), saved);
+        let mut legacy = serde_json::to_value(&saved).unwrap();
+        legacy["repeats"][0].as_object_mut().unwrap().remove("count");
+        let restored = Partition::from_data(serde_json::from_value(legacy).unwrap(), &text).unwrap();
+        assert_eq!(restored.repeat_count(0..end), Some(2));
     }
 
     #[test]
@@ -1182,13 +1406,14 @@ mod tests {
             let text = "Am\n".repeat(150);
             let mut score = Partition::new(&text);
             let before = paginate(ctx.fonts(|f| f.layout_job(score.layout(&text))), &score);
-            score.toggle_repeat(0..text.len());
+            score.set_repeat_count(0..text.len(), 99);
             let after = paginate(ctx.fonts(|f| f.layout_job(score.layout(&text))), &score);
             assert_eq!(before.rect, after.rect);
             assert_eq!(before.job.text, after.job.text);
             let frames = score.repeat_frames(&after);
             assert!(frames.len() > 1);
             assert!(frames[0].label);
+            assert_eq!(frames[0].count, 99);
             assert!(frames[1..].iter().all(|f| !f.label));
             for (page, frame) in frames.iter().enumerate() {
                 assert_eq!(frame.page, page);
