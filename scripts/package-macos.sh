@@ -5,11 +5,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "La création du bundle macOS doit être exécutée sur un Mac." >&2
   exit 1
 fi
-bundle="$PWD/dist/MPTE.app"
-if [[ -e "$bundle" ]]; then
-  echo "dist/MPTE.app existe déjà. Déplacez-le avant de reconstruire." >&2
-  exit 1
-fi
+final_bundle="$PWD/dist/MPTE.app"
 node_major="$(tr -d '[:space:]' < .nvmrc)"
 if [[ ! "$node_major" =~ ^[0-9]+$ ]]; then
   echo ".nvmrc doit indiquer la version majeure de Node.js à embarquer." >&2
@@ -26,11 +22,20 @@ esac
 node_cache="$PWD/target/node-macos"
 mkdir -p "$node_cache"
 node_work="$(mktemp -d "$node_cache/.download.XXXXXX")"
-bundle_incomplete=false
+bundle_work=""
+backup=""
 cleanup() {
   rm -rf "$node_work"
-  if [[ "$bundle_incomplete" == true ]]; then
-    rm -rf "$bundle"
+  if [[ -n "$bundle_work" ]]; then
+    rm -rf "$bundle_work"
+  fi
+  # Restore the previous version if publishing the new bundle failed.
+  if [[ -n "$backup" && ! -e "$final_bundle" && ! -L "$final_bundle" ]]; then
+    if mv "$backup" "$final_bundle"; then
+      echo "Ancien bundle restauré : $final_bundle" >&2
+    else
+      echo "Ancien bundle conservé dans : $backup" >&2
+    fi
   fi
 }
 trap cleanup EXIT
@@ -91,8 +96,9 @@ fi
 "$node_binary" "$node_dir/lib/node_modules/npm/bin/npm-cli.js" ci --prefix tools --no-audit --no-fund
 MACOSX_DEPLOYMENT_TARGET=13.5 cargo build --release --locked
 mkdir -p "$PWD/dist"
+bundle_work="$(mktemp -d "$PWD/dist/.package.XXXXXX")"
+bundle="$bundle_work/MPTE.app"
 mkdir "$bundle"
-bundle_incomplete=true
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/formatters/node/bin"
 cp target/release/mpte "$bundle/Contents/MacOS/MPTE"
 cp assets/MPTE.icns "$bundle/Contents/Resources/"
@@ -119,5 +125,20 @@ PLIST
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --deep --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
-bundle_incomplete=false
-echo "Bundle local créé : $bundle (architecture du Mac actuel, signature ad hoc)."
+# Keep the existing application until the new one has been verified.
+if [[ -e "$final_bundle" || -L "$final_bundle" ]]; then
+  backup_base="$PWD/dist/MPTE-ancien-$(date +%Y%m%d-%H%M%S)"
+  candidate="$backup_base.app"
+  suffix=1
+  while [[ -e "$candidate" || -L "$candidate" ]]; do
+    candidate="$backup_base-$suffix.app"
+    suffix=$((suffix + 1))
+  done
+  mv "$final_bundle" "$candidate"
+  backup="$candidate"
+fi
+mv "$bundle" "$final_bundle"
+if [[ -n "$backup" ]]; then
+  echo "Ancien bundle conservé : $backup"
+fi
+echo "Bundle local créé : $final_bundle (architecture du Mac actuel, signature ad hoc)."
