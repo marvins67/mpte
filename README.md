@@ -153,8 +153,12 @@ compris dans une fenêtre détachée. La police **Roboto Mono** est embarquée e
 fonctionne hors ligne, sans installation sur le Mac. La coloration syntaxique et
 le repliement cèdent la place à des feuilles **A4 portrait (210 × 297 mm)**,
 avec des marges de **15 mm** par défaut (réglables séparément de 0 à 70 mm via **Marges…**), un contour de zone utile et des pages numérotées
-séparées par un espace. La pagination suit la hauteur réelle des lignes, même
-lorsque plusieurs tailles coexistent.
+séparées par un espace. Les pages se placent automatiquement côte à côte, de
+gauche à droite puis sur la rangée suivante, selon la largeur disponible dans
+la fenêtre. Leur taille reste identique ; une fenêtre étroite revient à une
+seule colonne. Les longues lignes disposent d'assez d'espace pour ne pas
+recouvrir une page voisine. La pagination suit la hauteur réelle des lignes,
+même lorsque plusieurs tailles coexistent. L'export PDF garde le même format.
 
 Sélectionner du texte, puis utiliser **A−**, **A+** ou **Cmd− / Cmd+** pour
 réduire ou agrandir uniquement cette sélection, de **8 à 72 points**. **14 pt**
