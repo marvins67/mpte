@@ -307,13 +307,13 @@ constructions suivantes. Une connexion Internet est nécessaire à la constructi
 L’application produite requiert macOS 13.5 ou ultérieur, comme Node.js 24.
 Elle contient Node.js et les formateurs et peut fonctionner hors ligne.
 Pour reconstruire une application existante après une mise à jour du code,
-quitter MPTE et déplacer le précédent bundle avant de relancer le script.
+quitter MPTE puis relancer le script. Il conserve automatiquement le précédent
+bundle sous un nom horodaté (`dist/MPTE-ancien-AAAAMMJJ-HHMMSS.app`), avec un
+suffixe numérique si nécessaire. L'ancien bundle reste en place jusqu'à ce
+que le nouveau soit construit, signé et vérifié.
 
 ```sh
 git pull --ff-only origin main
-if [ -d dist/MPTE.app ]; then
-  mv dist/MPTE.app "dist/MPTE-ancien-$(date +%Y%m%d-%H%M%S).app"
-fi
 bash scripts/package-macos.sh && open dist/MPTE.app
 ```
 
