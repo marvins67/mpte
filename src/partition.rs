@@ -1130,6 +1130,105 @@ pub fn page_count(galley: &egui::Galley) -> usize {
     })
 }
 
+const VIEW_PADDING: f32 = 20.0;
+const PAGE_STRIDE: f32 = PAGE_HEIGHT + PAGE_GAP;
+
+/// Screen placement only: the editable galley and PDF keep their original
+/// vertical, document-order coordinates.
+#[derive(Clone, Copy, Debug)]
+struct PageGrid {
+    pages: usize,
+    columns: usize,
+    slot_width: f32,
+}
+
+impl PageGrid {
+    fn new(available_width: f32, pages: usize, slot_width: f32) -> Self {
+        let columns = ((available_width - 2.0 * VIEW_PADDING + PAGE_GAP)
+            / (slot_width + PAGE_GAP))
+            .floor()
+            .max(1.0) as usize;
+        Self {
+            pages,
+            columns: columns.min(pages),
+            slot_width,
+        }
+    }
+
+    fn width(self) -> f32 {
+        self.columns as f32 * (self.slot_width + PAGE_GAP) - PAGE_GAP
+    }
+
+    fn height(self) -> f32 {
+        self.pages.div_ceil(self.columns) as f32 * PAGE_STRIDE - PAGE_GAP
+    }
+
+    fn origin(self, start: egui::Pos2, available_width: f32) -> egui::Pos2 {
+        start
+            + vec2(
+                ((available_width - self.width() - 2.0 * VIEW_PADDING) / 2.0).max(0.0),
+                0.0,
+            )
+    }
+
+    fn page_offset(self, page: usize) -> egui::Vec2 {
+        vec2(
+            (page % self.columns) as f32 * (self.slot_width + PAGE_GAP),
+            (page / self.columns) as f32 * PAGE_STRIDE,
+        )
+    }
+
+    fn translation(self, page: usize) -> egui::Vec2 {
+        self.page_offset(page) - vec2(0.0, page as f32 * PAGE_STRIDE)
+    }
+
+    fn page_at(self, relative: egui::Vec2) -> usize {
+        let column = ((relative.x + PAGE_GAP / 2.0) / (self.slot_width + PAGE_GAP))
+            .floor()
+            .max(0.0) as usize;
+        let row = ((relative.y + PAGE_GAP / 2.0) / PAGE_STRIDE)
+            .floor()
+            .max(0.0) as usize;
+        let row = row.min(self.pages.div_ceil(self.columns) - 1);
+        (row * self.columns + column.min(self.columns - 1)).min(self.pages - 1)
+    }
+
+    fn cursor_at(
+        self,
+        galley: &egui::Galley,
+        page_origin: egui::Pos2,
+        text_origin: egui::Pos2,
+        pointer: egui::Pos2,
+    ) -> egui::epaint::text::cursor::Cursor {
+        let page = self.page_at(pointer - page_origin);
+        let mut logical = pointer - text_origin - self.translation(page);
+        // Clicking in a page's margins or empty bottom must not select text
+        // on the next page (which is beside it, not directly below it).
+        let rows = page_rows(galley, page);
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            if logical.y < first.rect.top() {
+                logical.y = first.rect.top();
+                logical.x = first.rect.left();
+            } else if logical.y > last.rect.bottom() {
+                logical.y = last.rect.bottom();
+                logical.x = last.rect.right();
+            }
+        }
+        galley.cursor_from_pos(logical)
+    }
+}
+
+fn page_rows(galley: &egui::Galley, page: usize) -> &[egui::epaint::text::Row] {
+    let rows = &galley.rows;
+    let first = rows.partition_point(|row| row.rect.top() < page as f32 * PAGE_STRIDE);
+    let last = rows.partition_point(|row| row.rect.top() < (page + 1) as f32 * PAGE_STRIDE);
+    &rows[first..last]
+}
+
+fn logical_page(y: f32) -> usize {
+    (y / PAGE_STRIDE).floor().max(0.0) as usize
+}
+
 pub fn show(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -1161,11 +1260,15 @@ pub fn show(
         .auto_shrink([false, false])
         .drag_to_scroll(false)
         .show(ui, |ui| {
-            let start = ui.next_widget_position() + vec2(20.0, 20.0);
-            let left = start.x + ((ui.available_width() - PAGE_WIDTH - 40.0) / 2.0).max(0.0);
-            let page_origin = pos2(left, start.y);
-            let text_origin =
-                page_origin + vec2(Margins::points(margins.left), Margins::points(margins.top));
+            let available_width = ui.available_width();
+            let start = ui.next_widget_position() + vec2(VIEW_PADDING, VIEW_PADDING);
+            let margin_offset = vec2(Margins::points(margins.left), Margins::points(margins.top));
+            // Preserve the native TextEdit interaction in a narrow window.
+            // In a wide window we draw a page grid and map its pointer to the
+            // same logical TextEdit, which still processes keyboard and IME.
+            let grid_view = PageGrid::new(available_width, 2, PAGE_WIDTH).columns > 1;
+            let single_origin = PageGrid::new(available_width, 1, PAGE_WIDTH)
+                .origin(start, available_width);
             let background = ui.painter().add(Shape::Noop);
             let overflow = Cell::new(0);
             let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
@@ -1178,15 +1281,22 @@ pub fn show(
                 overflow.set(count);
                 galley
             };
+            let before_cursor = egui::TextEdit::load_state(ctx, editor_id)
+                .and_then(|state| state.cursor.char_range());
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(Rect::from_min_size(
-                        text_origin,
+                        single_origin + margin_offset,
                         vec2(content_width, ui.available_height()),
                     ))
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            let output = egui::TextEdit::multiline(&mut doc.text)
+            if grid_view {
+                // Keep TextEdit enabled and focused, but suppress its vertical
+                // painting, hit testing and automatic scrolling.
+                child.set_clip_rect(Rect::NOTHING);
+            }
+            let mut output = egui::TextEdit::multiline(&mut doc.text)
                 .id(editor_id)
                 .font(FontId::new(DEFAULT_SIZE, font_family()))
                 .code_editor()
@@ -1203,14 +1313,85 @@ pub fn show(
                     .sync(&doc.text, previous_selection.clone());
             }
             let pages = page_count(&output.galley);
-            let mut shapes = Vec::new();
+            // Reserve enough space for overlong lines so neighboring pages
+            // never cover their text. The horizontal scrollbar still works.
+            let slot_width = if grid_view {
+                PAGE_WIDTH.max(
+                    margin_offset.x + output.galley.rect.right() + Margins::points(margins.right),
+                )
+            } else {
+                PAGE_WIDTH
+            };
+            let grid = PageGrid::new(available_width, pages, slot_width);
+            let page_origin = grid.origin(start, available_width);
+            let text_origin = if grid_view {
+                page_origin + margin_offset
+            } else {
+                output.galley_pos
+            };
+            let bounds = Rect::from_min_size(
+                start,
+                vec2(
+                    (page_origin.x - start.x + grid.width())
+                        .max(if grid_view {
+                            0.0
+                        } else {
+                            output.response.rect.right() - start.x
+                        })
+                        + VIEW_PADDING,
+                    grid.height() + VIEW_PADDING,
+                ),
+            );
             let clip = ui.clip_rect();
+            let mut pointer_changed = false;
+            if grid_view {
+                let response = ui.interact(
+                    bounds,
+                    editor_id.with("page_grid"),
+                    egui::Sense::click_and_drag() - egui::Sense::focusable_noninteractive(),
+                );
+                if response.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Text);
+                    ui.output_mut(|o| o.mutable_text_under_cursor = true);
+                }
+                if let Some(pointer) = ctx.pointer_interact_pos().filter(|_| {
+                    response.hovered() || response.clicked() || ctx.is_being_dragged(response.id)
+                }) {
+                    let cursor = grid.cursor_at(&output.galley, page_origin, text_origin, pointer);
+                    pointer_changed = output.state.cursor.pointer_interaction(
+                        ui,
+                        &response,
+                        cursor,
+                        &output.galley,
+                        ctx.is_being_dragged(response.id),
+                    );
+                    if pointer_changed || response.clicked() {
+                        ctx.memory_mut(|mem| mem.request_focus(editor_id));
+                        output.state.clone().store(ctx, editor_id);
+                    }
+                }
+                if let Some(range) = output
+                    .state
+                    .cursor
+                    .range(&output.galley)
+                    .filter(|_| ctx.memory(|mem| mem.has_focus(editor_id)))
+                {
+                    egui::text_selection::visuals::paint_text_selection(
+                        &mut output.galley,
+                        ui.visuals(),
+                        &range,
+                        None,
+                    );
+                }
+            }
+            let mut shapes = Vec::new();
             for page in 0..pages {
                 let rect = Rect::from_min_size(
-                    page_origin + vec2(0.0, page as f32 * (PAGE_HEIGHT + PAGE_GAP)),
+                    page_origin + grid.page_offset(page),
                     vec2(PAGE_WIDTH, PAGE_HEIGHT),
                 );
-                if !rect.intersects(clip) {
+                let slot = Rect::from_min_size(rect.min, vec2(grid.slot_width, PAGE_HEIGHT));
+                if !slot.expand(3.0).intersects(clip) {
                     continue;
                 }
                 shapes.push(Shape::rect_filled(
@@ -1227,8 +1408,7 @@ pub fn show(
                 ));
                 shapes.push(Shape::rect_stroke(
                     Rect::from_min_max(
-                        rect.min
-                            + vec2(Margins::points(margins.left), Margins::points(margins.top)),
+                        rect.min + margin_offset,
                         rect.max
                             - vec2(
                                 Margins::points(margins.right),
@@ -1239,6 +1419,17 @@ pub fn show(
                     Stroke::new(1.0, crate::theme::BORDER),
                     egui::StrokeKind::Inside,
                 ));
+                if grid_view {
+                    // Clip each logical page to its own screen slot. The
+                    // same galley preserves glyphs, styles and selections.
+                    ui.painter()
+                        .with_clip_rect(slot.expand(1.0))
+                        .galley(
+                            text_origin + grid.translation(page),
+                            output.galley.clone(),
+                            crate::theme::TEXT,
+                        );
+                }
                 ui.painter().text(
                     pos2(rect.center().x, rect.bottom() - 18.0),
                     egui::Align2::CENTER_CENTER,
@@ -1246,6 +1437,22 @@ pub fn show(
                     FontId::proportional(10.0),
                     crate::theme::MUTED,
                 );
+                let offset = text_origin.to_vec2() + grid.translation(page);
+                for row in page_rows(&output.galley, page) {
+                    if row.rect.width() > content_width {
+                        let y = offset.y + row.rect.center().y;
+                        if y >= clip.top() && y <= clip.bottom() {
+                            let x = offset.x + content_width;
+                            ui.painter().line_segment(
+                                [
+                                    pos2(x, y - row.height() / 2.0),
+                                    pos2(x, y + row.height() / 2.0),
+                                ],
+                                Stroke::new(2.0, Color32::RED),
+                            );
+                        }
+                    }
+                }
             }
             ui.painter().set(background, Shape::Vec(shapes));
             for frame in doc
@@ -1254,7 +1461,7 @@ pub fn show(
                 .unwrap()
                 .repeat_frames(&output.galley)
             {
-                let offset = output.galley_pos.to_vec2();
+                let offset = text_origin.to_vec2() + grid.translation(frame.page);
                 if !frame.rect.translate(offset).expand(6.0).intersects(clip) {
                     continue;
                 }
@@ -1265,53 +1472,96 @@ pub fn show(
                     );
                 }
             }
-            let rows = &output.galley.rows;
-            let first =
-                rows.partition_point(|row| output.galley_pos.y + row.rect.bottom() < clip.top());
-            for row in rows[first..]
-                .iter()
-                .take_while(|row| output.galley_pos.y + row.rect.top() <= clip.bottom())
-            {
-                if row.rect.width() > content_width {
-                    let y = output.galley_pos.y + row.rect.center().y;
-                    if y >= clip.top() && y <= clip.bottom() {
-                        let x = text_origin.x + content_width;
-                        ui.painter().line_segment(
-                            [
-                                pos2(x, y - row.height() / 2.0),
-                                pos2(x, y + row.height() / 2.0),
-                            ],
-                            Stroke::new(2.0, Color32::RED),
-                        );
-                    }
-                }
-            }
-            let bounds = Rect::from_min_size(
-                start,
-                vec2(
-                    (left - start.x + PAGE_WIDTH).max(output.response.rect.right() - start.x)
-                        + 20.0,
-                    pages as f32 * (PAGE_HEIGHT + PAGE_GAP) - PAGE_GAP + 20.0,
-                ),
-            );
-            ui.allocate_rect(bounds, egui::Sense::hover());
+            ui.advance_cursor_after_rect(bounds);
             if output.response.changed() {
                 ctx.request_repaint();
                 doc.revision += 1;
             }
-            if let Some(range) = output.state.cursor.char_range() {
+            let after_cursor = output.state.cursor.char_range();
+            if let Some(range) = after_cursor {
                 let byte = |c: usize| doc.byte_at_char(c);
                 let a = byte(range.primary.index);
                 let b = byte(range.secondary.index);
                 *selection = a.min(b)..a.max(b);
             }
+            let columns_id = editor_id.with("grid_columns");
+            let previous_columns = ctx.data_mut(|data| {
+                let previous = data.get_temp::<usize>(columns_id);
+                data.insert_temp(columns_id, grid.columns);
+                previous
+            });
+            let cursor_changed = before_cursor != after_cursor
+                || output.response.changed()
+                || pointer_changed;
+            if let Some(range) = output
+                .state
+                .cursor
+                .range(&output.galley)
+                .filter(|_| ctx.memory(|mem| mem.has_focus(editor_id)))
+            {
+                let row_height =
+                    ui.fonts(|f| f.row_height(&FontId::new(DEFAULT_SIZE, font_family())));
+                let logical = egui::text_selection::text_cursor_state::cursor_rect(
+                    &output.galley,
+                    &range.primary,
+                    row_height,
+                );
+                let page = output
+                    .galley
+                    .rows
+                    .get(range.primary.rcursor.row)
+                    .map_or(0, |row| logical_page(row.rect.top()));
+                let cursor_rect =
+                    logical.translate(text_origin.to_vec2() + grid.translation(page));
+                if (grid_view && cursor_changed)
+                    || previous_columns.is_some_and(|n| n != grid.columns)
+                {
+                    ui.scroll_to_rect(cursor_rect, None);
+                }
+                if grid_view && ui.input(|input| input.focused) && cursor_rect.intersects(clip) {
+                    let now = ui.input(|input| input.time);
+                    let blink_id = editor_id.with("grid_cursor_blink");
+                    let last = ctx.data_mut(|data| {
+                        let last = if cursor_changed {
+                            now
+                        } else {
+                            data.get_temp::<f64>(blink_id).unwrap_or(now)
+                        };
+                        data.insert_temp(blink_id, last);
+                        last
+                    });
+                    egui::text_selection::visuals::paint_text_cursor(
+                        ui,
+                        ui.painter(),
+                        cursor_rect,
+                        now - last,
+                    );
+                    let to_global = ctx
+                        .layer_transform_to_global(ui.layer_id())
+                        .unwrap_or_default();
+                    ctx.output_mut(|o| {
+                        o.ime = Some(egui::output::IMEOutput {
+                            rect: to_global
+                                * Rect::from_min_size(
+                                    text_origin + grid.page_offset(page),
+                                    vec2(content_width, margins.height()),
+                                ),
+                            cursor_rect: to_global * cursor_rect,
+                        });
+                    });
+                }
+            }
             if let Some((_, range)) = requested {
                 let c = egui::text::CCursor::new(doc.text[..range.start].chars().count());
+                let cursor = output.galley.from_ccursor(c);
+                let rect = output.galley.pos_from_cursor(&cursor);
+                let page = output
+                    .galley
+                    .rows
+                    .get(cursor.rcursor.row)
+                    .map_or(0, |row| logical_page(row.rect.top()));
                 ui.scroll_to_rect(
-                    output
-                        .galley
-                        .pos_from_ccursor(c)
-                        .translate(output.galley_pos.to_vec2()),
+                    rect.translate(text_origin.to_vec2() + grid.translation(page)),
                     Some(egui::Align::Center),
                 );
             }
@@ -1678,6 +1928,129 @@ mod tests {
         let mut invalid = data;
         invalid.runs[0].size = 0.;
         assert!(Partition::from_data(invalid, "Café\nAm").is_err());
+    }
+
+    #[test]
+    fn page_grid_adapts_to_width_and_keeps_document_order() {
+        let two = 2.0 * PAGE_WIDTH + PAGE_GAP + 2.0 * VIEW_PADDING;
+        let three = 3.0 * PAGE_WIDTH + 2.0 * PAGE_GAP + 2.0 * VIEW_PADDING;
+        assert_eq!(PageGrid::new(two - 1.0, 7, PAGE_WIDTH).columns, 1);
+        assert_eq!(PageGrid::new(two + 1.0, 7, PAGE_WIDTH).columns, 2);
+        let grid = PageGrid::new(three + 1.0, 7, PAGE_WIDTH);
+        assert_eq!(grid.columns, 3);
+        assert_eq!(grid.page_offset(0), vec2(0.0, 0.0));
+        assert_eq!(grid.page_offset(1), vec2(PAGE_WIDTH + PAGE_GAP, 0.0));
+        assert_eq!(grid.page_offset(3), vec2(0.0, PAGE_STRIDE));
+        assert_eq!(grid.height(), 3.0 * PAGE_STRIDE - PAGE_GAP);
+        assert_eq!(grid.page_at(grid.page_offset(4) + vec2(10.0, 10.0)), 4);
+        assert_eq!(grid.page_at(grid.page_offset(8) + vec2(10.0, 10.0)), 6);
+        assert_eq!(PageGrid::new(three + 1.0, 1, PAGE_WIDTH).columns, 1);
+        assert_eq!(PageGrid::new(two + 1.0, 7, PAGE_WIDTH + 60.0).columns, 1);
+    }
+
+    #[test]
+    fn page_grid_maps_cursors_to_the_original_document() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let text = "Café 🦀 Am\n".repeat(250);
+            let mut score = Partition::new(&text);
+            score.toggle_center(0, 0..0);
+            let galley = paginate(ctx.fonts(|f| f.layout_job(score.layout(&text))), &score);
+            let pages = page_count(&galley);
+            assert!(pages > 3);
+            let grid = PageGrid::new(2000.0, pages, PAGE_WIDTH);
+            assert_eq!(grid.columns, 3);
+            let origin = pos2(20.0, 20.0);
+            let text_origin = origin + vec2(MARGIN, MARGIN);
+            for (index, row) in galley.rows.iter().enumerate() {
+                let page = logical_page(row.rect.top());
+                let cursor = galley.from_rcursor(egui::epaint::text::cursor::RCursor {
+                    row: index,
+                    column: 0,
+                });
+                let pos = pos2(row.rect.left(), row.rect.center().y);
+                let pointer = pos + text_origin.to_vec2() + grid.translation(page);
+                let mapped = grid.cursor_at(&galley, origin, text_origin, pointer);
+                assert_eq!(mapped.ccursor.index, cursor.ccursor.index);
+            }
+            let pointer = origin + grid.page_offset(1) + vec2(MARGIN, PAGE_HEIGHT - 2.0);
+            let cursor = grid.cursor_at(&galley, origin, text_origin, pointer);
+            assert_eq!(logical_page(galley.rows[cursor.rcursor.row].rect.top()), 1);
+            assert_eq!(galley.job.text, text);
+            assert_eq!(page_count(&galley), pages);
+        });
+    }
+
+    #[test]
+    fn wide_score_accepts_edits_on_the_second_page() {
+        fn frame(
+            ctx: &egui::Context,
+            doc: &mut crate::document::Document,
+            selection: &mut Range<usize>,
+            events: Vec<egui::Event>,
+        ) {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1350.0, 950.0))),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let job = doc.partition.as_ref().unwrap().cached_layout(&doc.text);
+                        show(ctx, ui, 1, doc, job, selection, &mut None);
+                    });
+                },
+            );
+        }
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut doc = crate::document::Document::new();
+        doc.text = "Am\n".repeat(160);
+        doc.partition = Some(Partition::new(&doc.text));
+        let mut selection = 0..0;
+        frame(&ctx, &mut doc, &mut selection, vec![]);
+        frame(&ctx, &mut doc, &mut selection, vec![]);
+        let grid = PageGrid::new(1350.0, doc.partition_pages, PAGE_WIDTH);
+        assert_eq!(grid.columns, 2);
+        let editor_id = egui::Id::new(("text", 1_u64));
+        let bounds = ctx.read_response(editor_id.with("page_grid")).unwrap().rect;
+        let origin = pos2(bounds.right() - VIEW_PADDING - grid.width(), bounds.top());
+        let target = origin + grid.page_offset(1) + vec2(MARGIN + 1.0, MARGIN + 6.0);
+        frame(
+            &ctx,
+            &mut doc,
+            &mut selection,
+            vec![egui::Event::PointerMoved(target)],
+        );
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut doc,
+                &mut selection,
+                vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let offset = selection.start;
+        assert!(offset > 0 && offset < doc.text.len() / 2);
+        assert_eq!(offset, selection.end);
+        assert!(ctx.memory(|mem| mem.has_focus(editor_id)));
+        frame(
+            &ctx,
+            &mut doc,
+            &mut selection,
+            vec![egui::Event::Text("Z".to_string())],
+        );
+        assert_eq!(&doc.text[offset..offset + 1], "Z");
+        assert_eq!(selection, offset + 1..offset + 1);
     }
 
     #[test]
