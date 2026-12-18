@@ -604,9 +604,13 @@ impl Partition {
         frames
     }
 
+    pub fn is_centered_line(&self, line: usize) -> bool {
+        self.lines.get(line).is_some_and(|style| style.centered)
+    }
+
     pub fn is_centered(&self, caret: usize) -> bool {
         self.line_at(caret)
-            .is_some_and(|line| self.lines[line].centered)
+            .is_some_and(|line| self.is_centered_line(line))
     }
 
     pub fn toggle_center(&mut self, caret: usize, selection: Range<usize>) {

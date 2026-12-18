@@ -220,6 +220,18 @@ est dessiné en contours, pour préserver la police sans installation, et ne peu
 pas être sélectionné ou recherché. L’export s’exécute en arrière-plan après le
 choix du fichier.
 
+**Exporter multi-PDF…** crée un PDF par morceau dans le dossier choisi. Un titre
+est reconnu uniquement sur la première ligne d'une page : elle doit être centrée,
+non vide, et tout son texte (hors espaces) doit être en 20 pt. Chaque PDF reprend
+les pages du titre jusqu'à la page précédant le prochain titre, sans repagination.
+Il porte le nom du titre, avec les caractères de nom de fichier incompatibles
+remplacés par des tirets. Les fichiers existants et les titres identiques sont
+préservés par un suffixe numérique (2), (3), etc. Les pages avant le premier titre
+sont exportées dans `Sans titre.pdf` ; si aucun titre n'est reconnu, un message
+explique la règle et aucun fichier n'est créé. Comme pour l'export unique, le
+document courant et toute sa mise en page sont conservés. Le dossier s'ouvre
+dans le Finder à la fin de l'export sur Mac.
+
 ## Rechercher et remplacer
 
 Le bouton **Rechercher** de la barre d’outils ouvre une barre intégrée sous les

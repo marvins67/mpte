@@ -3,7 +3,12 @@ use crate::partition::{self, Margins, PAGE_GAP, PAGE_HEIGHT, PAGE_WIDTH};
 use eframe::egui;
 use flate2::{Compression, write::ZlibEncoder};
 use pdf_writer::{Content, Filter, Pdf, Rect, Ref};
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    io::{ErrorKind, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use ttf_parser::{Face, OutlineBuilder};
 
 pub struct Export {
@@ -42,7 +47,11 @@ impl Export {
     }
 
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
-        let count = partition::page_count(&self.galley);
+        self.bytes_for_pages(0..partition::page_count(&self.galley))
+    }
+
+    fn bytes_for_pages(&self, pages: Range<usize>) -> Result<Vec<u8>, String> {
+        let count = pages.len();
         let mut pdf = Pdf::new();
         pdf.catalog(Ref::new(1)).pages(Ref::new(2));
         pdf.pages(Ref::new(2))
@@ -64,10 +73,14 @@ impl Export {
         }
         let left = Margins::points(self.margins.left);
         let top_margin = Margins::points(self.margins.top);
-        let mut rows = self.galley.rows.iter().enumerate().peekable();
-        for page in 0..count {
-            let page_id = Ref::new(3 + page as i32 * 2);
-            let content_id = Ref::new(4 + page as i32 * 2);
+        let first = self
+            .galley
+            .rows
+            .partition_point(|row| row_page(row) < pages.start);
+        let mut rows = self.galley.rows.iter().enumerate().skip(first).peekable();
+        for (local_page, page) in pages.enumerate() {
+            let page_id = Ref::new(3 + local_page as i32 * 2);
+            let content_id = Ref::new(4 + local_page as i32 * 2);
             pdf.page(page_id)
                 .parent(Ref::new(2))
                 .media_box(Rect::new(0.0, 0.0, PAGE_WIDTH, PAGE_HEIGHT))
@@ -77,7 +90,7 @@ impl Export {
             let mut content = Content::new();
             content.set_fill_rgb(36.0 / 255.0, 45.0 / 255.0, 58.0 / 255.0);
             while let Some(&(index, row)) = rows.peek() {
-                if (row.rect.top() / (PAGE_HEIGHT + PAGE_GAP)).floor() as usize != page {
+                if row_page(row) != page {
                     break;
                 }
                 rows.next();
@@ -175,6 +188,143 @@ impl Export {
     }
 }
 
+/// Export page ranges from the original pagination, without reflowing or
+/// copying typography. Every song begins at a recognized page-start title.
+struct Song {
+    title: String,
+    pages: Range<usize>,
+}
+
+pub struct MultiExport {
+    export: Export,
+    songs: Vec<Song>,
+}
+
+fn row_page(row: &egui::epaint::text::Row) -> usize {
+    (row.rect.top() / (PAGE_HEIGHT + PAGE_GAP)).floor() as usize
+}
+
+impl MultiExport {
+    pub fn new(
+        ctx: &egui::Context,
+        score: &partition::Partition,
+        text: &str,
+    ) -> Result<Self, String> {
+        let export = Export::new(ctx, score, text)?;
+        let mut starts = Vec::new();
+        let mut previous_page = None;
+        for (index, row) in export.galley.rows.iter().enumerate() {
+            let page = row_page(row);
+            if previous_page == Some(page) {
+                continue;
+            }
+            previous_page = Some(page);
+            if !score.is_centered_line(index) || score.is_separator(index) {
+                continue;
+            }
+            let title = row.text();
+            let title = title.trim();
+            if !title.is_empty()
+                && row.glyphs.iter().filter(|glyph| !glyph.chr.is_whitespace()).all(|glyph| {
+                    export.galley.job.sections[glyph.section_index as usize].format.font_id.size
+                        == 20.0
+                })
+            {
+                starts.push((page, title.to_owned()));
+            }
+        }
+        if starts.is_empty() {
+            return Err("Aucun titre de morceau détecté : centrez la première ligne d'une page et donnez à son texte une taille de 20 pt.".into());
+        }
+        // Do not discard any pages preceding the first title.
+        if starts[0].0 != 0 {
+            starts.insert(0, (0, "Sans titre".into()));
+        }
+        let count = partition::page_count(&export.galley);
+        let songs = starts
+            .iter()
+            .enumerate()
+            .map(|(index, (start, title))| Song {
+                title: title.clone(),
+                pages: *start..starts.get(index + 1).map_or(count, |next| next.0),
+            })
+            .collect();
+        Ok(Self { export, songs })
+    }
+
+    pub fn save(&self, directory: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut paths = Vec::new();
+        for song in &self.songs {
+            let result = self
+                .export
+                .bytes_for_pages(song.pages.clone())
+                .and_then(|bytes| save_named_pdf(directory, &song.title, &bytes));
+            match result {
+                Ok(path) => paths.push(path),
+                Err(error) => {
+                    return Err(format!(
+                        "Impossible d'exporter « {} » : {}. {} PDF déjà créé(s) dans le dossier choisi.",
+                        song.title,
+                        error,
+                        paths.len()
+                    ));
+                }
+            }
+        }
+        Ok(paths)
+    }
+}
+
+/// Keep accents and ordinary punctuation, but prevent path traversal,
+/// hidden names and characters rejected by common filesystems.
+fn pdf_stem(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let name = name.trim_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    let mut end = name.len().min(200);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = name[..end].trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.');
+    if stem.is_empty() {
+        "Sans titre".into()
+    } else {
+        stem.to_owned()
+    }
+}
+
+fn save_named_pdf(directory: &Path, title: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let stem = pdf_stem(title);
+    let mut temp = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let mut number = 1;
+    loop {
+        let name = if number == 1 {
+            format!("{stem}.pdf")
+        } else {
+            format!("{stem} ({number}).pdf")
+        };
+        let path = directory.join(name);
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                temp = error.file;
+                number += 1;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 struct GlyphPath<'a> {
     content: &'a mut Content,
     position: (f32, f32),
@@ -265,6 +415,106 @@ mod tests {
                     .is_err()
             );
         });
+    }
+
+    fn mark_title(score: &mut partition::Partition, text: &str, line: usize, size: f32) {
+        let start = if line == 0 {
+            0
+        } else {
+            text.match_indices('\n').nth(line - 1).unwrap().0 + 1
+        };
+        let end = start + text[start..].find('\n').unwrap_or(text.len() - start);
+        score.resize(start..end, size - partition::DEFAULT_SIZE, false);
+        score.toggle_center(start, start..start);
+    }
+
+    fn first_line_of_page(export: &Export, page: usize) -> usize {
+        export
+            .galley
+            .rows
+            .iter()
+            .position(|row| row_page(row) == page)
+            .unwrap()
+    }
+
+    #[test]
+    fn multi_pdf_splits_only_at_centered_twenty_point_page_titles() {
+        in_frame(|ctx| {
+            let text = (0..220)
+                .map(|line| format!("Morceau {line} — été\n"))
+                .collect::<String>();
+            let mut score = partition::Partition::new(&text);
+            assert!(MultiExport::new(ctx, &score, &text).is_err());
+            mark_title(&mut score, &text, 0, 20.0);
+            mark_title(&mut score, &text, 2, 20.0); // Not the start of a page.
+            let initial = Export::new(ctx, &score, &text).unwrap();
+            let wrong_size = first_line_of_page(&initial, 1);
+            mark_title(&mut score, &text, wrong_size, 19.0);
+            let updated = Export::new(ctx, &score, &text).unwrap();
+            let next_title = first_line_of_page(&updated, 2);
+            mark_title(&mut score, &text, next_title, 20.0);
+            let before = score.data();
+            let multi = MultiExport::new(ctx, &score, &text).unwrap();
+            let total = partition::page_count(&multi.export.galley);
+            assert!(total > 2);
+            assert_eq!(multi.songs.len(), 2);
+            assert_eq!(multi.songs[0].title, "Morceau 0 — été");
+            assert_eq!(multi.songs[0].pages, 0..2);
+            assert_eq!(multi.songs[1].title, format!("Morceau {next_title} — été"));
+            assert_eq!(multi.songs[1].pages, 2..total);
+
+            let directory = tempfile::tempdir().unwrap();
+            let files = multi.save(directory.path()).unwrap();
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[0].file_name().unwrap(), "Morceau 0 — été.pdf");
+            for (file, song) in files.iter().zip(&multi.songs) {
+                let bytes = std::fs::read(file).unwrap();
+                assert!(bytes.starts_with(b"%PDF-1.7"));
+                let count = format!("/Count {}", song.pages.len());
+                assert!(String::from_utf8_lossy(&bytes).contains(&count));
+                assert_eq!(bytes, multi.export.bytes_for_pages(song.pages.clone()).unwrap());
+            }
+            assert_eq!(score.data(), before);
+        });
+    }
+
+    #[test]
+    fn multi_pdf_preserves_untitled_intro_and_rejects_mixed_title_sizes() {
+        in_frame(|ctx| {
+            let text = "Café\n".repeat(150);
+            let mut score = partition::Partition::new(&text);
+            let initial = Export::new(ctx, &score, &text).unwrap();
+            let line = first_line_of_page(&initial, 1);
+            mark_title(&mut score, &text, line, 20.0);
+            let multi = MultiExport::new(ctx, &score, &text).unwrap();
+            assert_eq!(multi.songs.len(), 2);
+            assert_eq!(multi.songs[0].title, "Sans titre");
+            assert_eq!(multi.songs[0].pages, 0..1);
+            assert_eq!(multi.songs[1].title, "Café");
+            assert_eq!(multi.songs[1].pages.start, 1);
+            let start = text.match_indices('\n').nth(line - 1).unwrap().0 + 1;
+            score.resize(start..start + 1, -1.0, false);
+            assert!(MultiExport::new(ctx, &score, &text).is_err());
+        });
+    }
+
+    #[test]
+    fn multi_pdf_names_are_safe_and_never_overwrite_existing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("Été - Live.pdf");
+        std::fs::write(&original, b"existing").unwrap();
+        let second = save_named_pdf(directory.path(), "Été / Live", b"second").unwrap();
+        let third = save_named_pdf(directory.path(), "Été / Live", b"third").unwrap();
+        assert_eq!(second.file_name().unwrap(), "Été - Live (2).pdf");
+        assert_eq!(third.file_name().unwrap(), "Été - Live (3).pdf");
+        assert_eq!(std::fs::read(original).unwrap(), b"existing");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+        assert_eq!(std::fs::read(third).unwrap(), b"third");
+        assert_eq!(pdf_stem("..."), "Sans titre");
+        assert!(!pdf_stem("../A:B").contains('/'));
+        let truncated = pdf_stem(&"é".repeat(200));
+        assert_eq!(truncated.len(), 200);
+        assert!(truncated.chars().all(|ch| ch == 'é'));
     }
 
     #[test]

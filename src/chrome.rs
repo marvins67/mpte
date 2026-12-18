@@ -365,6 +365,12 @@ pub fn partition_controls(
                 {
                     actions.push(Action::PartitionPdf);
                 }
+                if ui.add(egui::Button::new("Exporter multi-PDF…").wrap_mode(egui::TextWrapMode::Extend))
+                    .on_hover_text("Créer un PDF par morceau : une première ligne de page centrée en 20 pt définit un titre")
+                    .clicked()
+                {
+                    actions.push(Action::PartitionMultiPdf);
+                }
                 ui.label(format!("A4 · {} page(s)", doc.partition_pages));
                 ui.menu_button("Marges…", |ui| {
                     let mut margins = partition.margins();

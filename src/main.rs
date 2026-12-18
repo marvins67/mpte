@@ -67,6 +67,7 @@ enum Action {
     PartitionRepeat,
     PartitionRepeatCount(u8),
     PartitionPdf,
+    PartitionMultiPdf,
 }
 enum TaskResult {
     Format(FormatResult),
@@ -354,6 +355,53 @@ impl State {
                         return Err("Le PDF est enregistré, mais son ouverture automatique a échoué. Ouvrez-le depuis le Finder.".into());
                     }
                 }
+                Ok(())
+            })();
+            let _ = tx.send(TaskResult::Pdf(result));
+            ctx.request_repaint_of(viewport);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
+
+    fn export_partition_multi(&mut self, id: Id, ctx: &egui::Context) {
+        let doc = &self.docs[&id];
+        let Some(score) = doc.partition.as_ref().filter(|p| p.active) else {
+            return;
+        };
+        let export = match partition_pdf::MultiExport::new(ctx, score, &doc.text) {
+            Ok(export) => export,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let mut dialog = rfd::FileDialog::new().set_title("Choisir le dossier des PDF par morceau");
+        if let Some(parent) = doc.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(parent);
+        }
+        let Some(directory) = dialog.pick_folder() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let viewport = ctx.viewport_id();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let paths = export.save(&directory)?;
+                #[cfg(target_os = "macos")]
+                {
+                    let status = std::process::Command::new("open")
+                        .arg(&directory)
+                        .status()
+                        .map_err(|e| {
+                            format!("Les {} PDF sont enregistrés, mais le dossier n'a pas pu être ouvert : {e}", paths.len())
+                        })?;
+                    if !status.success() {
+                        return Err(format!("Les {} PDF sont enregistrés. Ouvrez le dossier depuis le Finder.", paths.len()));
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = paths;
                 Ok(())
             })();
             let _ = tx.send(TaskResult::Pdf(result));
@@ -715,6 +763,11 @@ fn draw(ctx: &egui::Context, state: &mut State, window_id: Id) {
             Action::PartitionPdf => {
                 if let Some(id) = active {
                     state.export_partition(id, ctx);
+                }
+            }
+            Action::PartitionMultiPdf => {
+                if let Some(id) = active {
+                    state.export_partition_multi(id, ctx);
                 }
             }
             Action::PartitionSize(delta, reset) => {
@@ -1436,6 +1489,7 @@ mod tests {
         let narrow = score_frame(&app, &ctx, 540., vec![]);
         assert!(narrow.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "A+" && s.clip_rect.right() <= 540.)));
         assert!(narrow.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Exporter PDF…" && s.clip_rect.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))));
+        assert!(narrow.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Exporter multi-PDF…" && s.clip_rect.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))));
         assert_eq!(ctx.zoom_factor(), 1.0);
         let _ = score_frame(&app, &ctx, 1100., vec![]);
         let output = score_frame(&app, &ctx, 1100., vec![]);
