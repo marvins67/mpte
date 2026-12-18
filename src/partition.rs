@@ -1144,8 +1144,7 @@ struct PageGrid {
 
 impl PageGrid {
     fn new(available_width: f32, pages: usize, slot_width: f32) -> Self {
-        let columns = ((available_width - 2.0 * VIEW_PADDING + PAGE_GAP)
-            / (slot_width + PAGE_GAP))
+        let columns = ((available_width - 2.0 * VIEW_PADDING + PAGE_GAP) / (slot_width + PAGE_GAP))
             .floor()
             .max(1.0) as usize;
         Self {
@@ -1267,8 +1266,8 @@ pub fn show(
             // In a wide window we draw a page grid and map its pointer to the
             // same logical TextEdit, which still processes keyboard and IME.
             let grid_view = PageGrid::new(available_width, 2, PAGE_WIDTH).columns > 1;
-            let single_origin = PageGrid::new(available_width, 1, PAGE_WIDTH)
-                .origin(start, available_width);
+            let single_origin =
+                PageGrid::new(available_width, 1, PAGE_WIDTH).origin(start, available_width);
             let background = ui.painter().add(Shape::Noop);
             let overflow = Cell::new(0);
             let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
@@ -1332,13 +1331,11 @@ pub fn show(
             let bounds = Rect::from_min_size(
                 start,
                 vec2(
-                    (page_origin.x - start.x + grid.width())
-                        .max(if grid_view {
-                            0.0
-                        } else {
-                            output.response.rect.right() - start.x
-                        })
-                        + VIEW_PADDING,
+                    (page_origin.x - start.x + grid.width()).max(if grid_view {
+                        0.0
+                    } else {
+                        output.response.rect.right() - start.x
+                    }) + VIEW_PADDING,
                     grid.height() + VIEW_PADDING,
                 ),
             );
@@ -1422,13 +1419,11 @@ pub fn show(
                 if grid_view {
                     // Clip each logical page to its own screen slot. The
                     // same galley preserves glyphs, styles and selections.
-                    ui.painter()
-                        .with_clip_rect(slot.expand(1.0))
-                        .galley(
-                            text_origin + grid.translation(page),
-                            output.galley.clone(),
-                            crate::theme::TEXT,
-                        );
+                    ui.painter().with_clip_rect(slot.expand(1.0)).galley(
+                        text_origin + grid.translation(page),
+                        output.galley.clone(),
+                        crate::theme::TEXT,
+                    );
                 }
                 ui.painter().text(
                     pos2(rect.center().x, rect.bottom() - 18.0),
@@ -1490,9 +1485,8 @@ pub fn show(
                 data.insert_temp(columns_id, grid.columns);
                 previous
             });
-            let cursor_changed = before_cursor != after_cursor
-                || output.response.changed()
-                || pointer_changed;
+            let cursor_changed =
+                before_cursor != after_cursor || output.response.changed() || pointer_changed;
             if let Some(range) = output
                 .state
                 .cursor
@@ -1511,8 +1505,7 @@ pub fn show(
                     .rows
                     .get(range.primary.rcursor.row)
                     .map_or(0, |row| logical_page(row.rect.top()));
-                let cursor_rect =
-                    logical.translate(text_origin.to_vec2() + grid.translation(page));
+                let cursor_rect = logical.translate(text_origin.to_vec2() + grid.translation(page));
                 if (grid_view && cursor_changed)
                     || previous_columns.is_some_and(|n| n != grid.columns)
                 {
