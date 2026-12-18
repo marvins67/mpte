@@ -225,10 +225,17 @@ impl MultiExport {
             let title = row.text();
             let title = title.trim();
             if !title.is_empty()
-                && row.glyphs.iter().filter(|glyph| !glyph.chr.is_whitespace()).all(|glyph| {
-                    export.galley.job.sections[glyph.section_index as usize].format.font_id.size
-                        == 20.0
-                })
+                && row
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| !glyph.chr.is_whitespace())
+                    .all(|glyph| {
+                        export.galley.job.sections[glyph.section_index as usize]
+                            .format
+                            .font_id
+                            .size
+                            == 20.0
+                    })
             {
                 starts.push((page, title.to_owned()));
             }
@@ -472,7 +479,10 @@ mod tests {
                 assert!(bytes.starts_with(b"%PDF-1.7"));
                 let count = format!("/Count {}", song.pages.len());
                 assert!(String::from_utf8_lossy(&bytes).contains(&count));
-                assert_eq!(bytes, multi.export.bytes_for_pages(song.pages.clone()).unwrap());
+                assert_eq!(
+                    bytes,
+                    multi.export.bytes_for_pages(song.pages.clone()).unwrap()
+                );
             }
             assert_eq!(score.data(), before);
         });

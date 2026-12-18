@@ -397,7 +397,10 @@ impl State {
                             format!("Les {} PDF sont enregistrés, mais le dossier n'a pas pu être ouvert : {e}", paths.len())
                         })?;
                     if !status.success() {
-                        return Err(format!("Les {} PDF sont enregistrés. Ouvrez le dossier depuis le Finder.", paths.len()));
+                        return Err(format!(
+                            "Les {} PDF sont enregistrés. Ouvrez le dossier depuis le Finder.",
+                            paths.len()
+                        ));
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
